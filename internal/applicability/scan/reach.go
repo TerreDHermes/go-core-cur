@@ -172,7 +172,14 @@ func analyzeReach(ctx context.Context, repoPath string, files []task.PatchFile, 
 			idxs = pending
 		}
 		noteAt(ctx, "проверка достижимости", detail, mi+1, len(order))
-		res := runModuleDeadcode(ctx, dir, hasVendorDir(dir))
+		var symbols []string
+		for _, i := range idxs {
+			if fns[i].Symbol != "" {
+				symbols = append(symbols, fns[i].Symbol)
+			}
+		}
+		res := runModuleDeadcode(withReachTargets(ctx, symbols), dir, hasVendorDir(dir))
+		report.Mains = append(report.Mains, res.Mains...)
 		if note := skippedMainsNote(res.Skipped); note != "" {
 			skippedNotes = append(skippedNotes, note)
 		}

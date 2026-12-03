@@ -35,6 +35,7 @@ type Report struct {
 	Grep            *GrepReport      `json:"grep,omitempty"`
 	Feature         *FeatureReport   `json:"feature,omitempty"`
 	Reach           *ReachReport     `json:"reach,omitempty"`
+	Mains           []ModuleMain     `json:"mains,omitempty"`
 	PatchApplied    *PatchApplied    `json:"patch_applied,omitempty"`
 	PatchCheck      *PatchCheck      `json:"patch_check,omitempty"`
 	Narrative       string           `json:"narrative,omitempty"`
@@ -102,10 +103,36 @@ func (c PatchCheck) Section() string {
 // ReachReport is the deadcode result for functions touched by a patch that is present in the tree.
 // Reachable is omitted when the tool did not answer; false is never used for a failed run.
 type ReachReport struct {
-	Tool      string      `json:"tool"`
-	Reachable *bool       `json:"reachable,omitempty"`
-	Detail    string      `json:"detail,omitempty"`
-	Functions []ReachFunc `json:"functions"`
+	Tool      string       `json:"tool"`
+	Reachable *bool        `json:"reachable,omitempty"`
+	Detail    string       `json:"detail,omitempty"`
+	Functions []ReachFunc  `json:"functions"`
+	Mains     []ModuleMain `json:"mains,omitempty"`
+}
+
+const (
+	MainLive   = "live"
+	MainDead   = "dead"
+	MainBroken = "broken"
+	MainShared = "shared"
+)
+
+// ModuleMain is one program entry under a go.mod.
+// Status live means a vulnerable function is reachable from this main.
+// dead means it is not. broken means this main did not compile.
+// shared means reachability was not split per main, so every entry of the module wears the module verdict.
+type ModuleMain struct {
+	Path       string      `json:"path"`
+	ImportPath string      `json:"import_path,omitempty"`
+	Status     string      `json:"status"`
+	Chains     []MainChain `json:"chains,omitempty"`
+}
+
+// MainChain is one shortest path from this main to a vulnerable function.
+// Steps start at func main and end at that function. The path is not cut to a fixed depth.
+type MainChain struct {
+	Symbol string   `json:"symbol"`
+	Steps  []string `json:"steps"`
 }
 
 // ReachFunc is one function taken from the patch and checked against one deadcode run for its module.
@@ -317,6 +344,16 @@ func (r Report) Markdown() string {
 		if r.Reach.Detail != "" {
 			fmt.Fprintf(&b, "%s\n\n", r.Reach.Detail)
 		}
+		mains := r.Mains
+		if len(mains) == 0 {
+			mains = r.Reach.Mains
+		}
+		for _, main := range mains {
+			fmt.Fprintf(&b, "- `%s` (%s)\n", main.Path, main.Status)
+			for _, chain := range main.Chains {
+				fmt.Fprintf(&b, "  %s\n", strings.Join(chain.Steps, " → "))
+			}
+		}
 		for _, fn := range r.Reach.Functions {
 			fmt.Fprintf(&b, "- `%s` (%s) in `%s`\n", fn.Symbol, fn.Status, fn.File)
 			if fn.Text != "" {
@@ -328,6 +365,13 @@ func (r Report) Markdown() string {
 				b.WriteString("```\n\n")
 			}
 		}
+	}
+	if r.Reach == nil && len(r.Mains) > 0 {
+		b.WriteString("Mains:\n\n")
+		for _, main := range r.Mains {
+			fmt.Fprintf(&b, "- `%s` (%s)\n", main.Path, main.Status)
+		}
+		b.WriteByte('\n')
 	}
 	if len(r.PatchFiles) > 0 {
 		b.WriteString("Patch files:\n\n")

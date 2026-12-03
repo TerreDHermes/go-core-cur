@@ -1056,7 +1056,33 @@
           "go_version": {
             "type": "string",
             "description": "Тулчейн, которым проверялась стандартная библиотека в этом модуле, например go1.27.4. Берётся из сохранённого отчёта. Для других пакетов поля нет."
+          },
+          "mains": {
+            "type": "array",
+            "description": "Входы package main этого go.mod. status live — уязвимая функция достижима из этого входа, dead — недостижима, broken — вход не собрался, shared — отдельная проверка входа не запускалась и цвет совпадает с вердиктом модуля. У live в chains одна кратчайшая цепочка шагов.",
+            "items": { "$ref": "#/components/schemas/ModuleMain" }
           }
+        }
+      },
+      "ModuleMain": {
+        "type": "object",
+        "required": ["path", "status"],
+        "properties": {
+          "path": { "type": "string", "example": "cmd/api/main.go" },
+          "import_path": { "type": "string", "example": "example.com/app/cmd/api" },
+          "status": { "type": "string", "enum": ["live", "dead", "broken", "shared"] },
+          "chains": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/MainChain" }
+          }
+        }
+      },
+      "MainChain": {
+        "type": "object",
+        "required": ["symbol", "steps"],
+        "properties": {
+          "symbol": { "type": "string", "example": "example.com/app/pkg.Vuln" },
+          "steps": { "type": "array", "items": { "type": "string" } }
         }
       },
       "Status": {

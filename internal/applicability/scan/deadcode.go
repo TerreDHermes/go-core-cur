@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"cve-patch-viewer/internal/applicability/task"
 )
 
 // deadcodeLimit is the budget of one reachability check. The task deadline is
@@ -49,16 +51,13 @@ type moduleDeadcode struct {
 	Loaded      map[string]struct{}
 	Skipped     []string
 	BrokenFiles []string
+	Mains       []task.ModuleMain
 }
 
 // runModuleDeadcode executes deadcode once per module. Tests replace it.
 var runModuleDeadcode = executeModuleDeadcode
 
 func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool) moduleDeadcode {
-	bin, err := exec.LookPath("deadcode")
-	if err != nil {
-		return moduleDeadcode{Status: "failed", Output: "бинарник deadcode не найден в PATH"}
-	}
 	if err := acquireDeadcode(ctx); err != nil {
 		return moduleDeadcode{Status: "failed", Output: err.Error()}
 	}
@@ -75,12 +74,12 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 	}
 	mains := mainPackages(graph)
 	if graphErr != nil || len(graph) == 0 {
-		return runDeadcode(ctx, started, moduleDir, env, bin, []string{"./..."}, nil, nil)
+		return runDeadcode(ctx, started, moduleDir, env, []string{"./..."}, nil, nil)
 	}
 	if len(mains) == 0 {
 		return moduleDeadcode{Status: "no-main", Output: "deadcode: no main packages"}
 	}
-	first := runDeadcode(ctx, started, moduleDir, env, bin, mainPatterns(moduleDir, mains), nil, nil)
+	first := runDeadcode(ctx, started, moduleDir, env, mainPatterns(moduleDir, mains), nil, nil)
 	if first.Status != "failed" || !compileFailure(first.Output) {
 		if first.Status == "ok" {
 			return withProgramDeps(ctx, started, moduleDir, env, mainPatterns(moduleDir, mains), first)
@@ -108,12 +107,13 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 				Output:      "ни один main не собрался. " + skippedMainsNote(dropped),
 				Skipped:     dropped,
 				BrokenFiles: broken,
+				Mains:       brokenMainEntries(moduleDir, dropped),
 			}
 		}
 		first.BrokenFiles = broken
 		return first
 	}
-	second := runDeadcode(ctx, started, moduleDir, env, bin, mainPatterns(moduleDir, kept), dropped, broken)
+	second := runDeadcode(ctx, started, moduleDir, env, mainPatterns(moduleDir, kept), dropped, broken)
 	if second.Status == "ok" {
 		return withProgramDeps(ctx, started, moduleDir, env, mainPatterns(moduleDir, kept), second)
 	}
@@ -126,7 +126,7 @@ func withProgramDeps(ctx context.Context, started time.Time, moduleDir string, e
 		return deadcodeStopped(ctx, started, err)
 	}
 	if err != nil || len(loaded) == 0 {
-		return moduleDeadcode{Status: "failed", Output: "не удалось получить список пакетов программы", Skipped: res.Skipped, BrokenFiles: res.BrokenFiles}
+		return moduleDeadcode{Status: "failed", Output: "не удалось получить список пакетов программы", Skipped: res.Skipped, BrokenFiles: res.BrokenFiles, Mains: res.Mains}
 	}
 	res.Loaded = loaded
 	return res
@@ -162,13 +162,17 @@ func dependencySet(ctx context.Context, moduleDir string, env []string, patterns
 	return set, nil
 }
 
-func runDeadcode(ctx context.Context, started time.Time, moduleDir string, env []string, bin string, patterns, skipped, broken []string) moduleDeadcode {
-	args := append(deadcodeArgs(), patterns...)
-	stdout, stderr, err := runGrouped(ctx, moduleDir, env, bin, args...)
-	res := interpretDeadcode(ctx, started, stdout, stderr, err)
+func runDeadcode(ctx context.Context, started time.Time, moduleDir string, env []string, patterns, skipped, broken []string) moduleDeadcode {
+	res := analyzeProgram(ctx, moduleDir, env, patterns, reachTargets(ctx))
+	if res.Status == "failed" && ctx.Err() != nil {
+		return deadcodeStopped(ctx, started, errors.New(res.Output))
+	}
 	res.Skipped = skipped
 	if len(broken) > 0 {
 		res.BrokenFiles = broken
+	}
+	if len(skipped) > 0 {
+		res.Mains = append(res.Mains, brokenMainEntries(moduleDir, skipped)...)
 	}
 	return res
 }

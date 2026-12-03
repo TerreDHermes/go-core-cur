@@ -275,11 +275,16 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		if kind == "" {
 			kind = task.ClassifyVerdict(m.Verdict)
 		}
+		mains := m.ReportMD.Mains
+		if len(mains) == 0 && m.ReportMD.Reach != nil {
+			mains = m.ReportMD.Reach.Mains
+		}
 		response := moduleResponse{
 			GoModPath:     m.GoModPath,
 			Verdict:       m.Verdict,
 			Applicability: kind,
 			ReportMD:      m.ReportMD.PublicText(),
+			Mains:         mains,
 		}
 		if strings.EqualFold(t.PackageName, "stdlib") {
 			response.GoVersion = m.ReportMD.Version
@@ -454,10 +459,11 @@ type taskResponse struct {
 }
 
 type moduleResponse struct {
-	GoModPath     string `json:"go_mod_path"`
-	Verdict       string `json:"verdict"`
-	Applicability string `json:"applicability"`
-	ReportMD      string `json:"report_md"`
+	GoModPath     string            `json:"go_mod_path"`
+	Verdict       string            `json:"verdict"`
+	Applicability string            `json:"applicability"`
+	ReportMD      string            `json:"report_md"`
+	Mains         []task.ModuleMain `json:"mains,omitempty"`
 	// GoVersion is the toolchain this stdlib module was checked with.
 	// It is the value saved with the analysis, not the server's current setting.
 	GoVersion string `json:"go_version,omitempty"`

@@ -201,6 +201,16 @@ const applicabilityView = (value, scope = 'task') => {
   return views[value] || null;
 };
 
+const mainLook = (status, applicability) => {
+  if (status === 'live') return { bg: theme.error.bg, border: theme.error.accent, text: theme.error.text, label: 'Достижим' };
+  if (status === 'dead') return { bg: theme.success.bg, border: theme.success.accent, text: theme.success.text, label: 'Недостижим' };
+  if (status === 'broken') return { bg: '#F1F5F9', border: '#64748B', text: '#334155', label: 'Не собрался' };
+  const view = applicabilityView(applicability, 'module');
+  if (applicability === 'applicable') return { bg: theme.error.bg, border: theme.error.accent, text: theme.error.text, label: 'Как у модуля' };
+  if (applicability === 'not_applicable') return { bg: theme.success.bg, border: theme.success.accent, text: theme.success.text, label: 'Как у модуля' };
+  return { bg: (view && view.colors.bg) || theme.uncertain.bg, border: theme.uncertain.accent, text: theme.uncertain.text, label: 'Как у модуля' };
+};
+
 const formatDuration = (ms) => {
   if (ms == null || ms === '') return '';
   const n = Number(ms);
@@ -847,6 +857,8 @@ export default function ApplicabilityAnalysis() {
   const itemsPerPage = 10;
 
   const [selectedModuleIndex, setSelectedModuleIndex] = useState(0);
+  const [openMain, setOpenMain] = useState('');
+  useEffect(() => { setOpenMain(''); }, [taskId]);
   const [selectedModel, setSelectedModel] = useState(readLastModel);
   const [currentGo, setCurrentGo] = useState(undefined);
   const [stopping, setStopping] = useState(false);
@@ -1429,7 +1441,7 @@ export default function ApplicabilityAnalysis() {
                   <button
                     key={idx}
                     title={modView?.hint}
-                    onClick={() => { setSelectedModuleIndex(idx); setCopiedVerdict(false); }}
+                    onClick={() => { setSelectedModuleIndex(idx); setCopiedVerdict(false); setOpenMain(''); }}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -1467,6 +1479,82 @@ export default function ApplicabilityAnalysis() {
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {isDone && Array.isArray(activeModule?.mains) && activeModule.mains.length > 0 && (
+            <div style={{ marginBottom: '2.5rem' }}>
+              <h2 style={{ fontSize: '1.35rem', fontWeight: '800', margin: '0 0 0.4rem', color: theme.textMain }}>Входы {activeModule.go_mod_path}</h2>
+              {activeModule.mains.every((main) => main.status === 'shared') && (
+                <p style={{ margin: '0 0 1rem', color: theme.textMuted, fontSize: '0.95rem' }}>
+                  Достижимость по каждому входу не проверялась. Цвет у всех один и совпадает с вердиктом модуля.
+                </p>
+              )}
+              {activeModule.mains.some((main) => main.status !== 'shared') && (
+                <p style={{ margin: '0 0 1rem', color: theme.textMuted, fontSize: '0.95rem' }}>
+                  Красный вход доходит до уязвимой функции. Зелёный не доходит. Серый не собрался, его достижимость неизвестна.
+                </p>
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+                {activeModule.mains.map((main) => {
+                  const look = mainLook(main.status, activeModule.applicability);
+                  const key = main.path || main.import_path;
+                  const opened = openMain === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setOpenMain(opened ? '' : key)}
+                      style={{
+                        width: '12.5rem', minHeight: '8.5rem', textAlign: 'left',
+                        padding: '0.9rem 1rem', borderRadius: '0.9rem', cursor: 'pointer',
+                        border: `2px solid ${look.border}`, background: look.bg, color: look.text,
+                        boxShadow: opened ? `0 0 0 3px ${look.border}33` : 'none',
+                        display: 'flex', flexDirection: 'column'
+                      }}
+                    >
+                      <div style={{ fontSize: '0.72rem', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase', marginBottom: '0.55rem' }}>{look.label}</div>
+                      <div style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.86rem', fontWeight: '700', lineHeight: 1.45 }}>{String(main.path || '').split('/').join('/\u200b')}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              {(() => {
+                const selected = activeModule.mains.find((main) => (main.path || main.import_path) === openMain);
+                const chains = selected && Array.isArray(selected.chains) ? selected.chains : [];
+                if (!selected) return null;
+                if (chains.length === 0) {
+                  const note = selected.status === 'dead'
+                    ? 'Из этого входа уязвимая функция недостижима.'
+                    : selected.status === 'broken'
+                      ? 'Этот вход не собрался, цепочки нет.'
+                      : 'Отдельная цепочка для этого входа не строилась.';
+                  return (
+                    <p style={{ margin: '1rem 0 0', color: theme.textMuted, fontSize: '0.95rem' }}>{note}</p>
+                  );
+                }
+                return (
+                  <div style={{ marginTop: '1rem', padding: '1rem 1.15rem', borderRadius: '0.9rem', background: '#fff', border: `1px solid ${theme.border}` }}>
+                    <div style={{ fontWeight: '800', marginBottom: '0.75rem', color: theme.textMain }}>Цепочка из {selected.path}</div>
+                    {chains.map((chain) => (
+                      <div key={chain.symbol} style={{ marginBottom: '0.85rem' }}>
+                        {chains.length > 1 && (
+                          <div style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.82rem', color: theme.textMuted, marginBottom: '0.35rem' }}>{chain.symbol}</div>
+                        )}
+                        {(chain.steps || []).map((step, idx) => (
+                          <div key={`${chain.symbol}-${idx}`} style={{ display: 'flex', gap: '0.55rem', alignItems: 'baseline', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.88rem', color: theme.textMain, lineHeight: 1.55 }}>
+                            <span style={{ color: theme.textMuted, width: '1rem', flexShrink: 0 }}>{idx === 0 ? '' : '↓'}</span>
+                            <span style={{ wordBreak: 'break-all' }}>{step}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                    <p style={{ margin: '0.35rem 0 0', color: theme.textMuted, fontSize: '0.85rem' }}>
+                      Это кратчайший путь, по которому анализатор считает функцию живой. Из-за интерфейсов и init он бывает шире прямого вызова в коде.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

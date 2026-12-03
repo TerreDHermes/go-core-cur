@@ -452,6 +452,7 @@ func analyzeStdlibModule(ctx context.Context, in Input, patch task.CVEPatch, rel
 			text = "В " + goModPath + " указано " + release.Line + " без патча, последнюю патч-версию этой линейки найти не удалось: " + release.Err.Error()
 		}
 		text += ". Проверить нечего."
+		report.Mains = sharedMains(ctx, moduleDir, hasVendorDir(moduleDir))
 		return task.ModuleResult{GoModPath: goModPath, Verdict: text, ReportMD: report}, nil
 	}
 	noteAt(ctx, "загрузка тулчейна", release.Toolchain, index, total)
@@ -469,10 +470,12 @@ func analyzeStdlibModule(ctx context.Context, in Input, patch task.CVEPatch, rel
 			), release),
 			ReportMD: report,
 		}
+		result.ReportMD.Mains = sharedMains(ctx, moduleDir, hasVendorDir(moduleDir))
 		return result, nil
 	}
 	if len(patch.Files) == 0 {
 		report.Stage = task.StageNoPatch
+		report.Mains = sharedMains(ctx, moduleDir, hasVendorDir(moduleDir))
 		return task.ModuleResult{
 			GoModPath: goModPath,
 			Verdict:   withAssumed(fmt.Sprintf("Стандартная библиотека Go %s скачана, но в патче нет файлов. Досягаемость не проверялась.", release.Toolchain), release),
@@ -488,6 +491,9 @@ func analyzeStdlibModule(ctx context.Context, in Input, patch task.CVEPatch, rel
 	verdict += attachReach(ctx, in.RepoPath, patch, &report, explain)
 	result := task.ModuleResult{GoModPath: goModPath, Verdict: verdict, ReportMD: report}
 	result.Verdict += noteAppliedPatchReviewed(ctx, explain, in.RepoPath, patch.Files, &result.ReportMD)
+	if len(result.ReportMD.Mains) == 0 {
+		result.ReportMD.Mains = sharedMains(ctx, moduleDir, hasVendorDir(moduleDir))
+	}
 	return result, nil
 }
 

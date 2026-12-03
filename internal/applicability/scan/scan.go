@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"cve-patch-viewer/internal/applicability/task"
@@ -99,7 +100,11 @@ func Scan(ctx context.Context, in Input, patches PatchSource, explain Explainer)
 			return nil, ctx.Err()
 		}
 		noteAt(ctx, "разбор модуля", mod.GoModPath, i+1, len(matched))
-		found = append(found, analyzeModule(ctx, in, patch, mod, explain))
+		result := analyzeModule(ctx, in, patch, mod, explain)
+		if len(result.ReportMD.Mains) == 0 {
+			result.ReportMD.Mains = sharedMains(ctx, filepath.Dir(filepath.Join(in.RepoPath, filepath.FromSlash(strings.TrimPrefix(mod.GoModPath, "./")))), mod.HasVendor)
+		}
+		found = append(found, result)
 	}
 	if hit, ok := rootHit(ctx, in.RepoPath, patch, false, explain); ok {
 		found = append(found, hit)
@@ -281,6 +286,9 @@ func rootHit(ctx context.Context, repoPath string, patch task.CVEPatch, explicit
 	verdict += attachReach(ctx, repoPath, patch, &report, explain)
 	result := task.ModuleResult{GoModPath: ".", Verdict: verdict, ReportMD: report}
 	result.Verdict += noteAppliedPatchReviewed(ctx, explain, repoPath, patch.Files, &result.ReportMD)
+	if len(result.ReportMD.Mains) == 0 {
+		result.ReportMD.Mains = sharedMains(ctx, repoPath, hasVendorDir(repoPath))
+	}
 	return result, true
 }
 
@@ -289,6 +297,9 @@ func attachReach(ctx context.Context, repoPath string, patch task.CVEPatch, repo
 		return ""
 	}
 	report.Reach = analyzeReach(withReachExplain(ctx, explain), repoPath, patch.Files, report.PatchFiles)
+	if report.Reach != nil && len(report.Reach.Mains) > 0 {
+		report.Mains = report.Reach.Mains
+	}
 	return reachFacts(report.Reach)
 }
 
@@ -324,6 +335,9 @@ func searchAbsent(ctx context.Context, in Input, patch task.CVEPatch, explain Ex
 		}
 	}
 	result.Verdict += noteAppliedPatchReviewed(ctx, explain, in.RepoPath, patch.Files, &result.ReportMD)
+	if len(result.ReportMD.Mains) == 0 {
+		result.ReportMD.Mains = repoSharedMains(ctx, in.RepoPath)
+	}
 	return finish(ctx, in, []task.ModuleResult{result}, explain, notes)
 }
 
