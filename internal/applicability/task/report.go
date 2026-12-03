@@ -129,7 +129,9 @@ type ModuleMain struct {
 }
 
 // MainChain is one shortest path from this main to a vulnerable function.
-// Steps start at func main and end at that function. The path is not cut to a fixed depth.
+// Steps start at func main and end at that function. A step is a short name
+// with its file, or the line of the call between two functions.
+// The path is not cut to a fixed depth; past 40 functions the middle is folded.
 type MainChain struct {
 	Symbol string   `json:"symbol"`
 	Steps  []string `json:"steps"`

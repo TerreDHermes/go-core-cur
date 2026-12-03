@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"cve-patch-viewer/internal/applicability/task"
 	"golang.org/x/tools/go/callgraph"
@@ -19,6 +20,22 @@ import (
 )
 
 type reachTargetKey struct{}
+
+type chainParentKey struct{}
+
+// withChainParent remembers the task context before the first pass starts its
+// own timer. Chain passes read it back and each get a fresh budget.
+func withChainParent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, chainParentKey{}, ctx)
+}
+
+func chainParent(ctx context.Context) context.Context {
+	parent, _ := ctx.Value(chainParentKey{}).(context.Context)
+	if parent == nil {
+		return ctx
+	}
+	return parent
+}
 
 func withReachTargets(ctx context.Context, symbols []string) context.Context {
 	if len(symbols) == 0 {
@@ -95,8 +112,18 @@ func analyzeProgram(ctx context.Context, moduleDir string, env, patterns, target
 
 	union := rta.Analyze(allRoots, false)
 	dead := deadFuncs(prog, initial, union)
-	out := moduleDeadcode{Status: "ok", Dead: dead, Mains: mainsFromProgram(ctx, prog, initial, entries, targets, dead)}
-	return out
+	if err := ctx.Err(); err != nil {
+		return moduleDeadcode{Status: "failed", Output: err.Error()}
+	}
+	loaded, err := dependencySet(ctx, moduleDir, env, patterns)
+	if err := ctx.Err(); err != nil {
+		return moduleDeadcode{Status: "failed", Output: err.Error()}
+	}
+	if err != nil || len(loaded) == 0 {
+		return moduleDeadcode{Status: "failed", Output: "не удалось получить список пакетов программы"}
+	}
+	listed := mainsFromProgram(chainParent(ctx), prog, moduleDir, initial, entries, targets, dead)
+	return moduleDeadcode{Status: "ok", Dead: dead, Output: fmt.Sprintf("program: %d пакетов", len(initial)), Loaded: loaded, Mains: listed}
 }
 
 type mainEntry struct {
@@ -106,7 +133,7 @@ type mainEntry struct {
 	mainFn     *ssa.Function
 }
 
-func mainsFromProgram(ctx context.Context, prog *ssa.Program, initial []*packages.Package, entries []mainEntry, targets []string, dead map[string]struct{}) []task.ModuleMain {
+func mainsFromProgram(ctx context.Context, prog *ssa.Program, moduleDir string, initial []*packages.Package, entries []mainEntry, targets []string, dead map[string]struct{}) []task.ModuleMain {
 	status := task.MainShared
 	var liveTargets []string
 	if len(targets) > 0 {
@@ -117,6 +144,10 @@ func mainsFromProgram(ctx context.Context, prog *ssa.Program, initial []*package
 			}
 		}
 	}
+	var byName map[string][]*ssa.Function
+	if len(liveTargets) > 0 {
+		byName = sourceFuncs(prog, initial)
+	}
 	out := make([]task.ModuleMain, 0, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
@@ -125,26 +156,37 @@ func mainsFromProgram(ctx context.Context, prog *ssa.Program, initial []*package
 		}
 		item := task.ModuleMain{Path: entry.path, ImportPath: entry.importPath, Status: status}
 		if len(liveTargets) > 0 {
-			item.Chains = chainsFor(prog, initial, entry.roots, liveTargets)
-			if len(item.Chains) > 0 {
-				item.Status = task.MainLive
-			}
+			started := time.Now()
+			item.Chains = chainsFor(prog, moduleDir, byName, entry.roots, liveTargets)
+			item.Status, item.Chains = settleMain(started, item.Chains)
 		}
 		out = append(out, item)
 	}
 	return out
 }
 
-func chainsFor(prog *ssa.Program, initial []*packages.Package, roots []*ssa.Function, targets []string) []task.MainChain {
+// settleMain keeps a chain pass that returned inside its own budget.
+// A pass that ran longer has no separate answer, so the main stays shared
+// and is not painted as unreachable.
+func settleMain(started time.Time, chains []task.MainChain) (string, []task.MainChain) {
+	if time.Since(started) > deadcodeLimit {
+		return task.MainShared, nil
+	}
+	if len(chains) > 0 {
+		return task.MainLive, chains
+	}
+	return task.MainDead, nil
+}
+
+func chainsFor(prog *ssa.Program, moduleDir string, byName map[string][]*ssa.Function, roots []*ssa.Function, targets []string) []task.MainChain {
 	res := rta.Analyze(roots, true)
 	if res == nil || res.CallGraph == nil {
 		return nil
 	}
 	res.CallGraph.DeleteSyntheticNodes()
-	byName := sourceFuncs(prog, initial)
 	var chains []task.MainChain
 	for _, symbol := range targets {
-		steps := pathTo(res, roots, byName[symbol])
+		steps := pathTo(prog, moduleDir, res, roots, byName[symbol])
 		if len(steps) == 0 {
 			continue
 		}
@@ -153,7 +195,7 @@ func chainsFor(prog *ssa.Program, initial []*packages.Package, roots []*ssa.Func
 	return chains
 }
 
-func pathTo(res *rta.Result, roots []*ssa.Function, fns []*ssa.Function) []string {
+func pathTo(prog *ssa.Program, moduleDir string, res *rta.Result, roots []*ssa.Function, fns []*ssa.Function) []string {
 	if res == nil || res.CallGraph == nil {
 		return nil
 	}
@@ -168,12 +210,12 @@ func pathTo(res *rta.Result, roots []*ssa.Function, fns []*ssa.Function) []strin
 	}
 	for _, root := range roots {
 		if root != nil && want[root] {
-			return limitSteps([]string{qualifiedName(root)})
+			return []string{chainLabel(moduleDir, prog, root)}
 		}
 	}
 	for _, dynamic := range []bool{false, true} {
-		if steps := bfsPath(res.CallGraph, roots, want, dynamic); len(steps) > 0 {
-			return limitSteps(steps)
+		if hops := bfsHops(prog, moduleDir, res.CallGraph, roots, want, dynamic); len(hops) > 0 {
+			return renderHops(hops)
 		}
 	}
 	for _, fn := range fns {
@@ -183,12 +225,12 @@ func pathTo(res *rta.Result, roots []*ssa.Function, fns []*ssa.Function) []strin
 		if _, ok := res.Reachable[fn]; !ok {
 			continue
 		}
-		return limitSteps([]string{qualifiedName(fn)})
+		return []string{chainLabel(moduleDir, prog, fn)}
 	}
 	return nil
 }
 
-func bfsPath(graph *callgraph.Graph, roots []*ssa.Function, want map[*ssa.Function]bool, dynamic bool) []string {
+func bfsHops(prog *ssa.Program, moduleDir string, graph *callgraph.Graph, roots []*ssa.Function, want map[*ssa.Function]bool, dynamic bool) []chainHop {
 	type mark struct {
 		edge *callgraph.Edge
 	}
@@ -233,36 +275,127 @@ func bfsPath(graph *callgraph.Graph, roots []*ssa.Function, want map[*ssa.Functi
 	if found == nil {
 		return nil
 	}
-	var steps []string
+	type raw struct {
+		fn *ssa.Function
+		in int
+	}
+	var rev []raw
 	for node := found; node != nil; {
-		steps = append(steps, qualifiedName(node.Func))
 		mark := seen[node]
-		if mark == nil || mark.edge == nil {
+		line := 0
+		var caller *callgraph.Node
+		if mark != nil && mark.edge != nil {
+			line = callLine(prog, mark.edge)
+			caller = mark.edge.Caller
+		}
+		rev = append(rev, raw{fn: node.Func, in: line})
+		if caller == nil {
 			break
 		}
-		node = mark.edge.Caller
+		node = caller
 	}
-	for i, j := 0, len(steps)-1; i < j; i, j = i+1, j-1 {
-		steps[i], steps[j] = steps[j], steps[i]
+	hops := make([]chainHop, len(rev))
+	for i := range rev {
+		src := rev[len(rev)-1-i]
+		hops[i].label = chainLabel(moduleDir, prog, src.fn)
+		if i+1 < len(rev) {
+			hops[i].line = rev[len(rev)-2-i].in
+		}
 	}
-	return steps
+	return hops
 }
 
 func staticEdge(edge *callgraph.Edge) bool {
 	return edge.Site != nil && edge.Site.Common() != nil && edge.Site.Common().StaticCallee() != nil
 }
 
+type chainHop struct {
+	label string
+	line  int
+}
+
 const maxChainSteps = 40
 
-func limitSteps(steps []string) []string {
-	if len(steps) <= maxChainSteps {
-		return steps
+func limitHops(hops []chainHop) []chainHop {
+	if len(hops) <= maxChainSteps {
+		return hops
 	}
-	out := make([]string, 0, 20)
-	out = append(out, steps[:12]...)
-	out = append(out, "…")
-	out = append(out, steps[len(steps)-6:]...)
+	out := make([]chainHop, 0, 19)
+	out = append(out, hops[:12]...)
+	out = append(out, chainHop{label: "…"})
+	out = append(out, hops[len(hops)-6:]...)
 	return out
+}
+
+func renderHops(hops []chainHop) []string {
+	hops = limitHops(hops)
+	var steps []string
+	for i, hop := range hops {
+		if hop.label == "" {
+			continue
+		}
+		steps = append(steps, hop.label)
+		if i == len(hops)-1 || hops[i+1].label == "…" || hop.line <= 0 {
+			continue
+		}
+		steps = append(steps, fmt.Sprintf("вызывает на строке %d", hop.line))
+	}
+	return steps
+}
+
+func callLine(prog *ssa.Program, edge *callgraph.Edge) int {
+	if prog == nil || edge == nil || !edge.Pos().IsValid() {
+		return 0
+	}
+	return prog.Fset.Position(edge.Pos()).Line
+}
+
+func chainLabel(moduleDir string, prog *ssa.Program, fn *ssa.Function) string {
+	if fn == nil {
+		return ""
+	}
+	name := shortName(fn)
+	if name == "" {
+		name = fn.String()
+	}
+	file := fileRel(moduleDir, prog, fn)
+	if file == "" {
+		return name
+	}
+	return name + " (" + file + ")"
+}
+
+func shortName(fn *ssa.Function) string {
+	if fn == nil {
+		return ""
+	}
+	name := fn.Name()
+	if fn.Signature == nil || fn.Signature.Recv() == nil {
+		return name
+	}
+	typ := fn.Signature.Recv().Type()
+	if ptr, ok := typ.(*types.Pointer); ok {
+		typ = ptr.Elem()
+	}
+	if named, ok := typ.(*types.Named); ok && named.Obj() != nil {
+		name = named.Obj().Name() + "." + name
+	}
+	return name
+}
+
+func fileRel(moduleDir string, prog *ssa.Program, fn *ssa.Function) string {
+	if fn == nil || prog == nil || !fn.Pos().IsValid() {
+		return ""
+	}
+	file := prog.Fset.Position(fn.Pos()).Filename
+	if moduleDir == "" {
+		return filepath.ToSlash(file)
+	}
+	rel, err := filepath.Rel(moduleDir, file)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(file)
+	}
+	return filepath.ToSlash(rel)
 }
 
 func deadFuncs(prog *ssa.Program, initial []*packages.Package, res *rta.Result) map[string]struct{} {
@@ -360,15 +493,7 @@ func qualifiedName(fn *ssa.Function) string {
 }
 
 func mainFileRel(moduleDir string, prog *ssa.Program, mainFn *ssa.Function) string {
-	if mainFn == nil || !mainFn.Pos().IsValid() {
-		return ""
-	}
-	file := prog.Fset.Position(mainFn.Pos()).Filename
-	rel, err := filepath.Rel(moduleDir, file)
-	if err != nil {
-		return filepath.ToSlash(file)
-	}
-	return filepath.ToSlash(rel)
+	return fileRel(moduleDir, prog, mainFn)
 }
 
 func packageErrors(pkgs []*packages.Package) string {

@@ -1576,12 +1576,15 @@ export default function ApplicabilityAnalysis() {
                         {chains.length > 1 && (
                           <div style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.82rem', color: theme.textMuted, marginBottom: '0.35rem' }}>{chain.symbol}</div>
                         )}
-                        {(chain.steps || []).map((step, idx) => (
-                          <div key={`${chain.symbol}-${idx}`} style={{ display: 'flex', gap: '0.55rem', alignItems: 'baseline', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: '0.88rem', color: theme.textMain, lineHeight: 1.55 }}>
-                            <span style={{ color: theme.textMuted, width: '1rem', flexShrink: 0 }}>{idx === 0 ? '' : '↓'}</span>
-                            <span style={{ wordBreak: 'break-all' }}>{step}</span>
-                          </div>
-                        ))}
+                        {(chain.steps || []).map((step, idx) => {
+                          const bridge = step === '…' || String(step).startsWith('вызывает на строке');
+                          return (
+                            <div key={`${chain.symbol}-${idx}`} style={{ display: 'flex', gap: '0.55rem', alignItems: 'baseline', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: bridge ? '0.82rem' : '0.88rem', color: bridge ? theme.textMuted : theme.textMain, lineHeight: 1.55 }}>
+                              <span style={{ color: theme.textMuted, width: '1rem', flexShrink: 0 }}>{idx === 0 ? '' : '↓'}</span>
+                              <span style={{ wordBreak: 'break-word' }}>{step}</span>
+                            </div>
+                          );
+                        })}
                       </div>
                     ))}
                     <p style={{ margin: '0.35rem 0 0', color: theme.textMuted, fontSize: '0.85rem' }}>

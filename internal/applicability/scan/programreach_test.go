@@ -40,8 +40,8 @@ func TestThreeMainsOneLive(t *testing.T) {
 	if api.Status != task.MainLive || len(api.Chains) != 1 {
 		t.Fatalf("api %+v", api)
 	}
-	joined := strings.Join(api.Chains[0].Steps, " ")
-	if !strings.Contains(joined, "example.com/app/cmd/api.main") || !strings.Contains(joined, "example.com/app/pkg.Vuln") {
+	joined := strings.Join(api.Chains[0].Steps, " → ")
+	if joined != "main (cmd/api/main.go) → вызывает на строке 5 → Vuln (pkg/vuln.go)" {
 		t.Fatalf("chain %v", api.Chains[0].Steps)
 	}
 	if byPath["cmd/worker/main.go"].Status != task.MainDead {
@@ -63,17 +63,43 @@ func TestSharedMainsWithoutReach(t *testing.T) {
 	}
 }
 
-func TestLimitStepsFoldsTheMiddle(t *testing.T) {
-	steps := make([]string, 41)
-	for i := range steps {
-		steps[i] = "s"
+func TestRenderHopsShowsTheCallLineAndFoldsFunctions(t *testing.T) {
+	got := renderHops([]chainHop{{label: "main (cmd/api/main.go)", line: 22}, {label: "Vuln (pkg/vuln.go)"}})
+	if strings.Join(got, " → ") != "main (cmd/api/main.go) → вызывает на строке 22 → Vuln (pkg/vuln.go)" {
+		t.Fatal(got)
 	}
-	got := limitSteps(steps)
-	if len(got) != 19 || got[12] != "…" || got[0] != "s" || got[len(got)-1] != "s" {
-		t.Fatalf("%d %v", len(got), got)
+	hops := make([]chainHop, 41)
+	for i := range hops {
+		hops[i] = chainHop{label: "f (a.go)", line: i + 1}
 	}
-	if len(limitSteps([]string{"a", "b"})) != 2 {
-		t.Fatal(limitSteps([]string{"a", "b"}))
+	got = renderHops(hops)
+	var ellipsis int
+	for i, step := range got {
+		if step == "…" {
+			ellipsis = i
+		}
+	}
+	if got[0] != "f (a.go)" || got[len(got)-1] != "f (a.go)" || got[ellipsis] != "…" {
+		t.Fatal(got)
+	}
+	if strings.Contains(strings.Join(got[ellipsis-1:ellipsis+1], " "), "вызывает") {
+		t.Fatal(got)
+	}
+}
+
+func TestChainWindowKeepsAFastPassAndDropsASlowOne(t *testing.T) {
+	chains := []task.MainChain{{Symbol: "pkg.Vuln", Steps: []string{"main (a.go)"}}}
+	status, kept := settleMain(time.Now(), chains)
+	if status != task.MainLive || len(kept) != 1 {
+		t.Fatalf("fast live %s %+v", status, kept)
+	}
+	status, kept = settleMain(time.Now(), nil)
+	if status != task.MainDead || kept != nil {
+		t.Fatalf("fast dead %s %+v", status, kept)
+	}
+	status, kept = settleMain(time.Now().Add(-deadcodeLimit-time.Second), chains)
+	if status != task.MainShared || kept != nil {
+		t.Fatalf("slow %s %+v", status, kept)
 	}
 }
 

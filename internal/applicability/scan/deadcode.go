@@ -20,12 +20,13 @@ import (
 	"cve-patch-viewer/internal/applicability/task"
 )
 
-// deadcodeLimit is the budget of one reachability check. The task deadline is
+// deadcodeLimit is the budget of one reachability pass. The task deadline is
 // separate and still ends the whole analysis. Past this limit the run is stopped
 // and reachability stays unknown, so the model can still write a verdict.
-// The clock starts after a slot is acquired, so time spent waiting does not count.
+// The first clock starts after a slot is acquired, so time spent waiting does not count.
 // Listing main packages and, when a main does not compile, one repeat run share
-// this same budget.
+// that first budget. Each later pass that builds one main's call chain gets the
+// same budget again, starting when that pass starts.
 const deadcodeLimit = 4 * time.Minute
 
 // deadcodeSlots is how many heavy Go program loads may run in this process at once.
@@ -63,6 +64,7 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 	}
 	defer releaseDeadcode()
 
+	ctx = withChainParent(ctx)
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, deadcodeLimit)
 	defer cancel()
@@ -121,6 +123,9 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 }
 
 func withProgramDeps(ctx context.Context, started time.Time, moduleDir string, env []string, patterns []string, res moduleDeadcode) moduleDeadcode {
+	if res.Loaded != nil {
+		return res
+	}
 	loaded, err := dependencySet(ctx, moduleDir, env, patterns)
 	if ctx.Err() != nil {
 		return deadcodeStopped(ctx, started, err)
