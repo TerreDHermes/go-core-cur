@@ -847,6 +847,9 @@ export default function ApplicabilityAnalysis() {
   const [reviewDraft, setReviewDraft] = useState({ rating: 0, text: '' });
   const [reviewError, setReviewError] = useState('');
   const [reviewSaving, setReviewSaving] = useState(false);
+  const [reviewSaved, setReviewSaved] = useState(false);
+  const [reviewToast, setReviewToast] = useState('');
+  const reviewToastTimer = useRef(null);
   const reviewSeed = useRef('');
   const [reviewPage, setReviewPage] = useState(1);
   const [reviewItems, setReviewItems] = useState([]);
@@ -858,7 +861,10 @@ export default function ApplicabilityAnalysis() {
 
   const [selectedModuleIndex, setSelectedModuleIndex] = useState(0);
   const [openMain, setOpenMain] = useState('');
-  useEffect(() => { setOpenMain(''); }, [taskId]);
+  useEffect(() => { setOpenMain(''); setReviewSaved(false); setReviewToast(''); }, [taskId]);
+  useEffect(() => () => {
+    if (reviewToastTimer.current) clearTimeout(reviewToastTimer.current);
+  }, []);
   const [selectedModel, setSelectedModel] = useState(readLastModel);
   const [currentGo, setCurrentGo] = useState(undefined);
   const [stopping, setStopping] = useState(false);
@@ -964,9 +970,16 @@ export default function ApplicabilityAnalysis() {
     return () => { cancelled = true; };
   }, [isReviewsView, reviewPage]);
 
+  const showReviewToast = (text) => {
+    setReviewToast(text);
+    if (reviewToastTimer.current) clearTimeout(reviewToastTimer.current);
+    reviewToastTimer.current = setTimeout(() => setReviewToast(''), 4500);
+  };
+
   const handleSaveReview = async () => {
     if (!currentTask) return;
     setReviewSaving(true);
+    setReviewSaved(false);
     setReviewError('');
     try {
       const saved = await apiService.saveReview(currentTask.id, {
@@ -975,6 +988,8 @@ export default function ApplicabilityAnalysis() {
       });
       setCurrentTask((task) => (task ? { ...task, rating: saved.rating, review: saved.review || '' } : task));
       setReviewDraft({ rating: saved.rating || 0, text: saved.review || '' });
+      setReviewSaved(true);
+      showReviewToast('Отчёт сохранён');
     } catch (err) {
       setReviewError(err.message || 'Не удалось сохранить отзыв');
     } finally {
@@ -990,6 +1005,8 @@ export default function ApplicabilityAnalysis() {
       const saved = await apiService.saveReview(currentTask.id, { rating: null, review: '' });
       setCurrentTask((task) => (task ? { ...task, rating: saved.rating, review: saved.review || '' } : task));
       setReviewDraft({ rating: 0, text: '' });
+      setReviewSaved(false);
+      showReviewToast('Оценка убрана');
     } catch (err) {
       setReviewError(err.message || 'Не удалось убрать отзыв');
     } finally {
@@ -1221,6 +1238,20 @@ export default function ApplicabilityAnalysis() {
     );
   }
 
+  const reviewToastNode = reviewToast ? (
+    <div role="status" aria-live="polite" style={{
+      position: 'fixed', top: '1.25rem', right: '1.25rem', zIndex: 40,
+      maxWidth: 'min(22rem, calc(100vw - 2rem))',
+      background: theme.success.bg, color: theme.success.text,
+      border: `1px solid ${theme.success.border}`, borderLeft: `6px solid ${theme.success.accent}`,
+      borderRadius: '0.9rem', padding: '0.9rem 1.15rem',
+      fontWeight: '700', fontSize: '1rem',
+      boxShadow: '0 16px 40px rgba(15, 23, 42, 0.16)'
+    }}>
+      {reviewToast}
+    </div>
+  ) : null;
+
   if (isDetailView) {
     if (!currentTask) return <div style={fullPageStyle}><div style={boardContainerStyle}><div style={{ textAlign: 'center', padding: '6rem' }}><h2>Загрузка...</h2></div></div></div>;
 
@@ -1255,6 +1286,7 @@ export default function ApplicabilityAnalysis() {
 
     return (
       <div style={fullPageStyle}>
+        {reviewToastNode}
         <div style={boardContainerStyle}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '3rem', flexWrap: 'wrap', gap: '1.5rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem', minWidth: 0, flex: '1 1 0%' }}>
@@ -1410,19 +1442,22 @@ export default function ApplicabilityAnalysis() {
                 <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '800', color: theme.textMain }}>Оценка</h2>
                 <p style={{ margin: '0.35rem 0 0', color: theme.textMuted, fontSize: '0.95rem' }}>5 — вердикт верный, 1 — неверный. Можно ничего не ставить.</p>
               </div>
-              <StarRow value={reviewDraft.rating} onPick={(n) => setReviewDraft({ ...reviewDraft, rating: n })} size={32} />
+              <StarRow value={reviewDraft.rating} onPick={(n) => { setReviewDraft({ ...reviewDraft, rating: n }); setReviewSaved(false); }} size={32} />
             </div>
             <textarea
               value={reviewDraft.text}
-              onChange={(e) => setReviewDraft({ ...reviewDraft, text: e.target.value })}
+              onChange={(e) => { setReviewDraft({ ...reviewDraft, text: e.target.value }); setReviewSaved(false); }}
               placeholder="Почему такая оценка. Можно оставить пустым."
               rows={4}
               style={{ width: '100%', boxSizing: 'border-box', border: `1px solid ${theme.border}`, borderRadius: '0.75rem', padding: '0.9rem 1rem', fontSize: '1rem', fontFamily: 'inherit', color: theme.textMain, background: 'rgba(255,255,255,0.85)', resize: 'vertical' }}
             />
             {reviewError && <p style={{ margin: '0.75rem 0 0', color: theme.error.text, fontWeight: '600' }}>{reviewError}</p>}
-            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem', flexWrap: 'wrap' }}>
-              <button type="button" onClick={handleSaveReview} disabled={reviewSaving} style={{ ...listNavBtnStyle, backgroundColor: theme.primary, color: '#fff', borderColor: theme.primary, opacity: reviewSaving ? 0.7 : 1, cursor: reviewSaving ? 'default' : 'pointer' }}>
-                {reviewSaving ? 'Сохраняем...' : 'Сохранить'}
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button type="button" onClick={handleSaveReview} disabled={reviewSaving} style={{ ...listNavBtnStyle, backgroundColor: reviewSaved ? theme.success.accent : theme.primary, color: '#fff', borderColor: reviewSaved ? theme.success.accent : theme.primary, opacity: reviewSaving ? 0.7 : 1, cursor: reviewSaving ? 'default' : 'pointer' }}>
+                {reviewSaved && (
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="20 6 9 17 4 12" /></svg>
+                )}
+                {reviewSaving ? 'Сохраняем...' : reviewSaved ? 'Сохранено' : 'Сохранить'}
               </button>
               {(currentTask.rating || currentTask.review) && (
                 <button type="button" onClick={handleClearReview} disabled={reviewSaving} style={{ ...backBtnStyle, opacity: reviewSaving ? 0.7 : 1 }}>
