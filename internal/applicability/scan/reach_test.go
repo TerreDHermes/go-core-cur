@@ -89,7 +89,7 @@ func TestMemLimitUsesThreeQuarters(t *testing.T) {
 	if !ok || got != strconv.FormatUint(17179869184*3/4/uint64(deadcodeSlots), 10) {
 		t.Fatal(got, ok)
 	}
-	if deadcodeLimit != 4*time.Minute || deadcodeSlots != 2 {
+	if deadcodeLimit != 4*time.Minute || deadcodeSlots != 1 {
 		t.Fatal(deadcodeLimit, deadcodeSlots)
 	}
 	prev := debug.SetMemoryLimit(-1)

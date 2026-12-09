@@ -31,10 +31,10 @@ import (
 const deadcodeLimit = 4 * time.Minute
 
 // deadcodeSlots is how many heavy Go program loads may run in this process at once.
-// deadcode and, for the standard library, go list -deps each take one slot.
-// Each one loads a whole module, so five of them exhaust the machine
-// even when the CPU still has idle cores.
-const deadcodeSlots = 2
+// One is the whole budget: a single large module already takes the machine,
+// and a second one beside it is killed by the cgroup. deadcode and, for the
+// standard library, go list -deps each take this slot. Further runs wait.
+const deadcodeSlots = 1
 
 // deadcodeGate hands out deadcodeSlots. A send takes a slot, a receive returns it.
 var deadcodeGate = make(chan struct{}, deadcodeSlots)
@@ -254,9 +254,9 @@ func releaseDeadcode() {
 	<-deadcodeGate
 }
 
-// ProcessMemoryGiB is the soft memory limit of this process, shared by both
-// reachability slots. Near it the runtime collects more often and returns
-// memory sooner. An analysis is not cancelled for approaching it.
+// ProcessMemoryGiB is the soft memory limit of this process. The one
+// reachability slot runs inside it. Near the limit the runtime collects more
+// often and returns memory sooner. An analysis is not cancelled for approaching it.
 const ProcessMemoryGiB = 27
 
 // ApplyProcessMemoryLimit sets that soft limit. The child go commands keep
@@ -690,7 +690,7 @@ func withMemLimit(env []string) []string {
 // cgroupMemoryLimit is one child go command's share of the cgroup cap, in bytes.
 // Three quarters of the cap are reserved for those commands and then split
 // across deadcodeSlots. The server process that builds the program uses
-// ProcessMemoryGiB instead, shared by both slots.
+// ProcessMemoryGiB instead.
 func cgroupMemoryLimit() (string, bool) {
 	var paths []string
 	if rel := selfCgroupRel(); rel != "" {
