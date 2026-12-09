@@ -1520,14 +1520,15 @@ export default function ApplicabilityAnalysis() {
           {isDone && Array.isArray(activeModule?.mains) && activeModule.mains.length > 0 && (
             <div style={{ marginBottom: '2.5rem' }}>
               <h2 style={{ fontSize: '1.35rem', fontWeight: '800', margin: '0 0 0.4rem', color: theme.textMain }}>Входы {activeModule.go_mod_path}</h2>
-              {activeModule.mains.every((main) => main.status === 'shared') && (
-                <p style={{ margin: '0 0 1rem', color: theme.textMuted, fontSize: '0.95rem' }}>
-                  Достижимость по каждому входу не проверялась. Цвет у всех один и совпадает с вердиктом модуля.
-                </p>
-              )}
-              {activeModule.mains.some((main) => main.status !== 'shared') && (
+              {activeModule.mains.some((main) => main.status === 'live' || main.status === 'dead') && (
                 <p style={{ margin: '0 0 1rem', color: theme.textMuted, fontSize: '0.95rem' }}>
                   Красный вход доходит до уязвимой функции. Зелёный не доходит. Серый не собрался, его достижимость неизвестна.
+                </p>
+              )}
+              {activeModule.mains.every((main) => main.status === 'shared' || main.status === 'broken') && (
+                <p style={{ margin: '0 0 1rem', color: theme.textMuted, fontSize: '0.95rem' }}>
+                  Путь по входам не строится. Цвет собранных входов один и совпадает с вердиктом модуля.
+                  {activeModule.mains.some((main) => main.status === 'broken') ? ' Серый вход не собрался.' : ''}
                 </p>
               )}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
@@ -1563,7 +1564,7 @@ export default function ApplicabilityAnalysis() {
                     ? 'Из этого входа уязвимая функция недостижима.'
                     : selected.status === 'broken'
                       ? 'Этот вход не собрался, цепочки нет.'
-                      : 'Отдельная цепочка для этого входа не строилась.';
+                      : 'Путь из этого входа не строится. Цвет совпадает с вердиктом модуля.';
                   return (
                     <p style={{ margin: '1rem 0 0', color: theme.textMuted, fontSize: '0.95rem' }}>{note}</p>
                   );

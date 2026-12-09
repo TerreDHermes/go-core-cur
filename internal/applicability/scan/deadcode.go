@@ -25,8 +25,8 @@ import (
 // and reachability stays unknown, so the model can still write a verdict.
 // The first clock starts after a slot is acquired, so time spent waiting does not count.
 // Listing main packages and, when a main does not compile, one repeat run share
-// that first budget. Each later pass that builds one main's call chain gets the
-// same budget again, starting when that pass starts.
+// that first budget. While reachChains is on, each later pass that builds one
+// main's call chain gets the same budget again, starting when that pass starts.
 const deadcodeLimit = 4 * time.Minute
 
 // deadcodeSlots is how many heavy Go program loads may run in this process at once.

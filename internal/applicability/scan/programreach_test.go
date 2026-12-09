@@ -12,30 +12,35 @@ import (
 )
 
 func TestThreeMainsOneLive(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
-	writeFile(t, filepath.Join(root, "pkg", "vuln.go"), "package pkg\n\nfunc Vuln() {}\n\nfunc Unused() {}\n")
-	writeFile(t, filepath.Join(root, "cmd", "api", "main.go"), "package main\n\nimport \"example.com/app/pkg\"\n\nfunc main() { pkg.Vuln() }\n")
-	writeFile(t, filepath.Join(root, "cmd", "worker", "main.go"), "package main\n\nfunc main() {}\n")
-	writeFile(t, filepath.Join(root, "cmd", "broken", "main.go"), "package main\n\nfunc main() { missing() }\n")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	res := executeModuleDeadcode(withReachTargets(ctx, []string{"example.com/app/pkg.Vuln"}), root, false)
-	if res.Status != "ok" {
-		t.Fatalf("status %s: %s", res.Status, res.Output)
+	if reachChains {
+		t.Fatal("reachChains is on; the default check must not build per-main paths")
 	}
+	res := threeMainResult(t)
 	if _, dead := res.Dead["example.com/app/pkg.Vuln"]; dead {
 		t.Fatal("Vuln is in the dead set")
 	}
 	if _, dead := res.Dead["example.com/app/pkg.Unused"]; !dead {
 		t.Fatalf("Unused is not dead: %v", keysOf(res.Dead))
 	}
-
-	byPath := map[string]task.ModuleMain{}
-	for _, main := range res.Mains {
-		byPath[main.Path] = main
+	byPath := mainsByPath(res.Mains)
+	for _, path := range []string{"cmd/api/main.go", "cmd/worker/main.go"} {
+		main := byPath[path]
+		if main.Status != task.MainShared || len(main.Chains) != 0 {
+			t.Fatalf("%s %+v", path, main)
+		}
 	}
+	if byPath["cmd/broken/main.go"].Status != task.MainBroken {
+		t.Fatalf("broken %+v mains %v", byPath["cmd/broken/main.go"], res.Mains)
+	}
+}
+
+func TestThreeMainsChainWhenEnabled(t *testing.T) {
+	prev := reachChains
+	reachChains = true
+	t.Cleanup(func() { reachChains = prev })
+
+	res := threeMainResult(t)
+	byPath := mainsByPath(res.Mains)
 	api := byPath["cmd/api/main.go"]
 	if api.Status != task.MainLive || len(api.Chains) != 1 {
 		t.Fatalf("api %+v", api)
@@ -50,6 +55,32 @@ func TestThreeMainsOneLive(t *testing.T) {
 	if byPath["cmd/broken/main.go"].Status != task.MainBroken {
 		t.Fatalf("broken %+v mains %v", byPath["cmd/broken/main.go"], res.Mains)
 	}
+}
+
+func threeMainResult(t *testing.T) moduleDeadcode {
+	t.Helper()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/app\n\ngo 1.22\n")
+	writeFile(t, filepath.Join(root, "pkg", "vuln.go"), "package pkg\n\nfunc Vuln() {}\n\nfunc Unused() {}\n")
+	writeFile(t, filepath.Join(root, "cmd", "api", "main.go"), "package main\n\nimport \"example.com/app/pkg\"\n\nfunc main() { pkg.Vuln() }\n")
+	writeFile(t, filepath.Join(root, "cmd", "worker", "main.go"), "package main\n\nfunc main() {}\n")
+	writeFile(t, filepath.Join(root, "cmd", "broken", "main.go"), "package main\n\nfunc main() { missing() }\n")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	res := executeModuleDeadcode(withReachTargets(ctx, []string{"example.com/app/pkg.Vuln"}), root, false)
+	if res.Status != "ok" {
+		t.Fatalf("status %s: %s", res.Status, res.Output)
+	}
+	return res
+}
+
+func mainsByPath(mains []task.ModuleMain) map[string]task.ModuleMain {
+	byPath := map[string]task.ModuleMain{}
+	for _, main := range mains {
+		byPath[main.Path] = main
+	}
+	return byPath
 }
 
 func TestSharedMainsWithoutReach(t *testing.T) {

@@ -19,6 +19,11 @@ import (
 	"golang.org/x/tools/go/ssa/ssautil"
 )
 
+// reachChains is the switch for per-main call graphs.
+// false keeps the one module reachability check and does not build a path.
+// true colors each main and stores one chain again. The chain code stays either way.
+var reachChains = false
+
 type reachTargetKey struct{}
 
 type chainParentKey struct{}
@@ -145,7 +150,7 @@ func mainsFromProgram(ctx context.Context, prog *ssa.Program, moduleDir string, 
 		}
 	}
 	var byName map[string][]*ssa.Function
-	if len(liveTargets) > 0 {
+	if len(liveTargets) > 0 && reachChains {
 		byName = sourceFuncs(prog, initial)
 	}
 	out := make([]task.ModuleMain, 0, len(entries))
@@ -155,7 +160,9 @@ func mainsFromProgram(ctx context.Context, prog *ssa.Program, moduleDir string, 
 			continue
 		}
 		item := task.ModuleMain{Path: entry.path, ImportPath: entry.importPath, Status: status}
-		if len(liveTargets) > 0 {
+		if len(liveTargets) > 0 && !reachChains {
+			item.Status = task.MainShared
+		} else if len(liveTargets) > 0 {
 			started := time.Now()
 			item.Chains = chainsFor(prog, moduleDir, byName, entry.roots, liveTargets)
 			item.Status, item.Chains = settleMain(started, item.Chains)
