@@ -109,6 +109,9 @@ func Scan(ctx context.Context, in Input, patches PatchSource, explain Explainer)
 	if hit, ok := rootHit(ctx, in.RepoPath, patch, false, explain); ok {
 		found = append(found, hit)
 	}
+	if !resultsHavePatch(found) {
+		found = adoptTreeFragments(ctx, in, patch, explain, matched, found)
+	}
 	return withGrep(ctx, in.RepoPath, in, patch, explain, notes, found)
 }
 
@@ -185,10 +188,14 @@ func analyzeModule(ctx context.Context, in Input, patch task.CVEPatch, mod match
 		return result
 	}
 	matches := locatePatchFiles(in.RepoPath, mod.VendorAbs, in.PackageName, patch.Files)
+	if len(foundPaths(matches)) == 0 && mod.VendorAbs != "" {
+		pkgDir := filepath.Join(mod.VendorAbs, filepath.FromSlash(in.PackageName))
+		matches = mergeBestMoved(matches, locateGoIn(in.RepoPath, []string{pkgDir}, nil, patch.Files))
+	}
 	report.Stage = task.StagePatchFiles
 	report.PatchFiles = matches
 	report.FoundPatchFiles = foundPaths(matches)
-	verdict := verdictPatchFiles(in, mod.GoModPath, report.FoundPatchFiles)
+	verdict := verdictPatchFiles(in, mod.GoModPath, matches)
 	verdict += attachReach(ctx, in.RepoPath, patch, &report, explain)
 	result := task.ModuleResult{
 		GoModPath: mod.GoModPath,
@@ -227,12 +234,19 @@ func scanRoot(ctx context.Context, in Input, patches PatchSource, explain Explai
 		return finish(ctx, in, []task.ModuleResult{hit}, explain, notes)
 	}
 	matches := locateRootPatchFiles(in.RepoPath, patch.Files)
+	if len(foundPaths(matches)) == 0 {
+		matches = mergeBestMoved(matches, locateGoIn(in.RepoPath, []string{in.RepoPath}, nil, patch.Files))
+	}
 	report.Stage = task.StagePatchFiles
 	report.PatchFiles = matches
 	report.FoundPatchFiles = foundPaths(matches)
+	verdict := verdictRootPatchFiles(report.FoundPatchFiles)
+	if allRelocated(matches) {
+		verdict = verdictMovedRoot(report.FoundPatchFiles)
+	}
 	result := task.ModuleResult{
 		GoModPath: ".",
-		Verdict:   verdictRootPatchFiles(report.FoundPatchFiles),
+		Verdict:   verdict,
 		ReportMD:  report,
 	}
 	result.Verdict += noteAppliedPatchReviewed(ctx, explain, in.RepoPath, patch.Files, &result.ReportMD)
@@ -339,6 +353,115 @@ func searchAbsent(ctx context.Context, in Input, patch task.CVEPatch, explain Ex
 		result.ReportMD.Mains = repoSharedMains(ctx, in.RepoPath)
 	}
 	return finish(ctx, in, []task.ModuleResult{result}, explain, notes)
+}
+
+func resultsHavePatch(results []task.ModuleResult) bool {
+	for _, result := range results {
+		if patchFileFound(result.ReportMD) {
+			return true
+		}
+	}
+	return false
+}
+
+func adoptTreeFragments(ctx context.Context, in Input, patch task.CVEPatch, explain Explainer, mods []matchedModule, results []task.ModuleResult) []task.ModuleResult {
+	var skip []string
+	for _, mod := range mods {
+		if mod.VendorAbs == "" {
+			continue
+		}
+		skip = append(skip, filepath.Join(mod.VendorAbs, filepath.FromSlash(in.PackageName)))
+	}
+	moved := locateGoIn(in.RepoPath, []string{in.RepoPath}, skip, patch.Files)
+	if len(moved) == 0 {
+		return results
+	}
+	type owner struct {
+		idx int
+		dir string
+	}
+	owners := map[string]owner{}
+	for i := range results {
+		dir := moduleAbs(in.RepoPath, results[i].GoModPath)
+		for _, match := range moved {
+			if !pathUnder(in.RepoPath, dir, match.Path) {
+				continue
+			}
+			prev, ok := owners[match.Path]
+			if ok && len(prev.dir) >= len(filepath.Clean(dir)) {
+				continue
+			}
+			owners[match.Path] = owner{idx: i, dir: filepath.Clean(dir)}
+		}
+	}
+	grouped := map[int][]task.PatchFileMatch{}
+	var rest []task.PatchFileMatch
+	for _, match := range moved {
+		own, ok := owners[match.Path]
+		if !ok {
+			rest = append(rest, match)
+			continue
+		}
+		grouped[own.idx] = append(grouped[own.idx], match)
+	}
+	for idx, here := range grouped {
+		base := results[idx].ReportMD.PatchFiles
+		if len(base) == 0 {
+			for _, file := range patch.Files {
+				base = append(base, task.PatchFileMatch{Filename: file.Filename})
+			}
+		}
+		base = mergeBestMoved(base, here)
+		if !patchFileFound(task.Report{PatchFiles: base}) {
+			continue
+		}
+		refreshMoved(ctx, in, patch, explain, &results[idx], base)
+	}
+	rest = mergeBestMoved(nil, rest)
+	if patchFileFound(task.Report{PatchFiles: rest}) {
+		results = append(results, movedRootResult(ctx, in, patch, explain, rest))
+	}
+	return results
+}
+
+func moduleAbs(repo, goModPath string) string {
+	rel := strings.TrimPrefix(goModPath, "./")
+	if rel == "" || rel == "." {
+		return repo
+	}
+	return filepath.Dir(filepath.Join(repo, filepath.FromSlash(rel)))
+}
+
+func pathUnder(repo, dir, matchPath string) bool {
+	abs := filepath.Join(repo, filepath.FromSlash(strings.TrimPrefix(matchPath, "./")))
+	dir = filepath.Clean(dir)
+	abs = filepath.Clean(abs)
+	return abs == dir || within(dir, abs)
+}
+
+func refreshMoved(ctx context.Context, in Input, patch task.CVEPatch, explain Explainer, result *task.ModuleResult, matches []task.PatchFileMatch) {
+	result.ReportMD.Stage = task.StagePatchFiles
+	result.ReportMD.PatchFiles = matches
+	result.ReportMD.FoundPatchFiles = foundPaths(matches)
+	result.Verdict = verdictMovedTree(in, result.GoModPath, result.ReportMD.FoundPatchFiles)
+	result.Verdict += attachReach(ctx, in.RepoPath, patch, &result.ReportMD, explain)
+	result.Verdict += noteAppliedPatchReviewed(ctx, explain, in.RepoPath, patch.Files, &result.ReportMD)
+}
+
+func movedRootResult(ctx context.Context, in Input, patch task.CVEPatch, explain Explainer, matches []task.PatchFileMatch) task.ModuleResult {
+	report := task.Report{
+		GoModPath:       ".",
+		FromRoot:        true,
+		Stage:           task.StagePatchFiles,
+		Patch:           patch,
+		PatchFiles:      matches,
+		FoundPatchFiles: foundPaths(matches),
+	}
+	verdict := verdictMovedRoot(report.FoundPatchFiles)
+	verdict += attachReach(ctx, in.RepoPath, patch, &report, explain)
+	result := task.ModuleResult{GoModPath: ".", Verdict: verdict, ReportMD: report}
+	result.Verdict += noteAppliedPatchReviewed(ctx, explain, in.RepoPath, patch.Files, &result.ReportMD)
+	return result
 }
 
 func finish(ctx context.Context, in Input, results []task.ModuleResult, explain Explainer, notes *task.DevNotes) ([]task.ModuleResult, error) {

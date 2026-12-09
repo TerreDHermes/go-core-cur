@@ -54,6 +54,11 @@ type moduleDeadcode struct {
 	Skipped     []string
 	BrokenFiles []string
 	Mains       []task.ModuleMain
+	// DroppedImports are packages imported by mains that did not compile.
+	// A symbol from one of them stays unchecked: the built mains did not see it.
+	DroppedImports map[string]struct{}
+	// BuildError is the compiler line for those mains.
+	BuildError string
 }
 
 // runModuleDeadcode executes deadcode once per module. Tests replace it.
@@ -90,6 +95,7 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 		return first
 	}
 	scanText := compileScanText(first)
+	usedPkgs := graph
 	kept, dropped, broken := dropBrokenMains(moduleDir, graph, mains, scanText)
 	if len(dropped) == 0 && len(broken) > 0 && ctx.Err() == nil {
 		deps, err := loadDepsGraph(ctx, moduleDir, env, mainPatterns(moduleDir, mains))
@@ -98,6 +104,7 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 		}
 		if len(deps) > 0 {
 			kept, dropped, broken = dropBrokenMains(moduleDir, deps, mains, scanText)
+			usedPkgs = deps
 		}
 	}
 	if len(dropped) == 0 || len(kept) == 0 || ctx.Err() != nil {
@@ -105,12 +112,18 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 			return deadcodeStopped(ctx, started, errors.New(first.Output))
 		}
 		if len(kept) == 0 && len(dropped) > 0 {
+			note := compilerNote(first.Output)
+			out := "ни один main не собрался. " + skippedMainsNote(dropped)
+			if note != "" {
+				out += " " + note
+			}
 			return moduleDeadcode{
 				Status:      "failed",
-				Output:      "ни один main не собрался. " + skippedMainsNote(dropped),
+				Output:      out,
 				Skipped:     dropped,
 				BrokenFiles: broken,
-				Mains:       brokenMainEntries(moduleDir, dropped),
+				Mains:       brokenMainEntries(moduleDir, dropped, note),
+				BuildError:  note,
 			}
 		}
 		first.BrokenFiles = broken
@@ -118,7 +131,16 @@ func executeModuleDeadcode(ctx context.Context, moduleDir string, useVendor bool
 	}
 	second := runDeadcode(ctx, started, moduleDir, env, mainPatterns(moduleDir, kept), dropped, broken)
 	if second.Status == "ok" {
-		return withProgramDeps(ctx, started, moduleDir, env, mainPatterns(moduleDir, kept), second)
+		second = withProgramDeps(ctx, started, moduleDir, env, mainPatterns(moduleDir, kept), second)
+		note := compilerNote(first.Output)
+		second.DroppedImports = importsOfPatterns(moduleDir, usedPkgs, mains, dropped)
+		second.BuildError = note
+		for i := range second.Mains {
+			if second.Mains[i].Status == task.MainBroken {
+				second.Mains[i].Detail = note
+			}
+		}
+		return second
 	}
 	return second
 }
@@ -178,7 +200,7 @@ func runDeadcode(ctx context.Context, started time.Time, moduleDir string, env [
 		res.BrokenFiles = broken
 	}
 	if len(skipped) > 0 {
-		res.Mains = append(res.Mains, brokenMainEntries(moduleDir, skipped)...)
+		res.Mains = append(res.Mains, brokenMainEntries(moduleDir, skipped, "")...)
 	}
 	return res
 }
@@ -524,13 +546,62 @@ func skippedMainsNote(patterns []string) string {
 }
 
 func symbolLoaded(loaded map[string]struct{}, symbol string) bool {
+	return symbolPackage(loaded, symbol) != ""
+}
+
+func symbolDropped(dropped map[string]struct{}, symbol string) bool {
+	return symbolPackage(dropped, symbol) != ""
+}
+
+func symbolPackage(pkgs map[string]struct{}, symbol string) string {
 	best := ""
-	for pkg := range loaded {
+	for pkg := range pkgs {
 		if strings.HasPrefix(symbol, pkg+".") && len(pkg) > len(best) {
 			best = pkg
 		}
 	}
-	return best != ""
+	return best
+}
+
+func importsOfPatterns(moduleDir string, pkgs, mains []listedPackage, patterns []string) map[string]struct{} {
+	want := map[string]struct{}{}
+	for _, pattern := range patterns {
+		want[pattern] = struct{}{}
+	}
+	var roots []string
+	for _, main := range mains {
+		for _, pattern := range mainPatterns(moduleDir, []listedPackage{main}) {
+			if _, ok := want[pattern]; ok {
+				roots = append(roots, main.ImportPath)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	return importClosure(pkgs, roots)
+}
+
+func compilerNote(out string) string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.Contains(line, "packages contain errors") {
+			continue
+		}
+		lines = append(lines, line)
+		if len(lines) == 2 {
+			break
+		}
+	}
+	text := strings.Join(lines, " ")
+	if text == "" {
+		text = strings.TrimSpace(out)
+	}
+	if len(text) > 240 {
+		text = text[:240]
+	}
+	return text
 }
 
 func fileNamedIn(file string, broken []string) bool {
@@ -565,6 +636,13 @@ func minutesRu(d time.Duration) string {
 func classifyModuleSymbol(res moduleDeadcode, symbol string) (string, string) {
 	switch res.Status {
 	case "ok":
+		if symbolDropped(res.DroppedImports, symbol) {
+			msg := "main, который импортирует этот пакет, не собрался, досягаемость не проверена"
+			if res.BuildError != "" {
+				msg += ": " + res.BuildError
+			}
+			return "failed", msg
+		}
 		if res.Loaded != nil && !symbolLoaded(res.Loaded, symbol) {
 			return "missing", "функция не входит в программы, которые собираются"
 		}

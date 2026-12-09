@@ -1563,7 +1563,7 @@ export default function ApplicabilityAnalysis() {
                   const note = selected.status === 'dead'
                     ? 'Из этого входа уязвимая функция недостижима.'
                     : selected.status === 'broken'
-                      ? 'Этот вход не собрался, цепочки нет.'
+                      ? (selected.detail ? `Этот вход не собрался: ${selected.detail}` : 'Этот вход не собрался, цепочки нет.')
                       : 'Путь из этого входа не строится. Цвет совпадает с вердиктом модуля.';
                   return (
                     <p style={{ margin: '1rem 0 0', color: theme.textMuted, fontSize: '0.95rem' }}>{note}</p>

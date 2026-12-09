@@ -41,11 +41,18 @@ func attachFeatureUse(ctx context.Context, repo string, in Input, patch task.CVE
 		feature.Detail = "условие из описания не прочитано, вывод неопределённый"
 	} else {
 		note(ctx, "зависимости main")
-		if err := acquireDeadcode(ctx); err != nil {
-			return err
+		dir := moduleDir(repo, result.GoModPath)
+		prepared, terr := prepareModuleToolchain(ctx, dir)
+		if terr != nil {
+			feature.Detail = terr.Error()
+		} else {
+			ctx = prepared
+			if err := acquireDeadcode(ctx); err != nil {
+				return err
+			}
+			feature = assessFeature(ctx, dir, result.ReportMD.HasVendor, importPath, call)
+			releaseDeadcode()
 		}
-		feature = assessFeature(ctx, moduleDir(repo, result.GoModPath), result.ReportMD.HasVendor, importPath, call)
-		releaseDeadcode()
 	}
 	result.ReportMD.Feature = &feature
 	if feature.Detail != "" {

@@ -93,6 +93,41 @@ func TestBrokenVulnFileStaysUnknown(t *testing.T) {
 	}
 }
 
+func TestBrokenImporterStaysUnchecked(t *testing.T) {
+	restore := stubModuleDeadcode(t, func(context.Context, string, bool) moduleDeadcode {
+		return moduleDeadcode{
+			Status:         "ok",
+			Loaded:         map[string]struct{}{"example.com/app/cmd/eol": {}},
+			DroppedImports: map[string]struct{}{"example.com/app/pkg": {}},
+			BuildError:     "sqlite.go:1:1: undefined: Foo",
+			Skipped:        []string{"./cmd/trivy"},
+			Mains:          []task.ModuleMain{{Path: "cmd/trivy/main.go", Status: task.MainBroken, Detail: "sqlite.go:1:1: undefined: Foo"}},
+		}
+	})
+	defer restore()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module example.com/app\n")
+	mustWrite(t, filepath.Join(root, "pkg", "vuln.go"), "package pkg\n\nfunc Vuln() {}\n")
+	report := analyzeReach(context.Background(), root, []task.PatchFile{{
+		Filename: "pkg/vuln.go",
+		Patch:    "@@\n func Vuln() {}\n",
+	}}, []task.PatchFileMatch{{
+		Filename: "pkg/vuln.go",
+		Found:    true,
+		Path:     "pkg/vuln.go",
+	}})
+	if report.Reachable != nil {
+		t.Fatal(report.Reachable, report.Detail)
+	}
+	if !strings.Contains(report.Detail, "не собрался") || !strings.Contains(report.Detail, "sqlite.go") {
+		t.Fatal(report.Detail)
+	}
+	if report.Mains[0].Detail == "" {
+		t.Fatal(report.Mains[0])
+	}
+}
+
 func TestUncalledByBuiltMainsIsNotApplicable(t *testing.T) {
 	restore := stubModuleDeadcode(t, func(context.Context, string, bool) moduleDeadcode {
 		return moduleDeadcode{

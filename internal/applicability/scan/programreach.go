@@ -608,7 +608,7 @@ func hasFuncMain(src string) bool {
 	return false
 }
 
-func brokenMainEntries(moduleDir string, patterns []string) []task.ModuleMain {
+func brokenMainEntries(moduleDir string, patterns []string, note string) []task.ModuleMain {
 	var out []task.ModuleMain
 	for _, pattern := range patterns {
 		dir := moduleDir
@@ -624,7 +624,7 @@ func brokenMainEntries(moduleDir string, patterns []string) []task.ModuleMain {
 		if rel == "" {
 			rel = pattern
 		}
-		out = append(out, task.ModuleMain{Path: rel, Status: task.MainBroken})
+		out = append(out, task.ModuleMain{Path: rel, Status: task.MainBroken, Detail: note})
 	}
 	return out
 }

@@ -2,6 +2,8 @@ package scan
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -431,6 +433,55 @@ func stubLatest(t *testing.T, fn func(context.Context, string) (string, error)) 
 	prev := latestGoPatch
 	latestGoPatch = fn
 	t.Cleanup(func() { latestGoPatch = prev })
+}
+
+func TestNewerToolchainIsSelectedAndAnOlderOneIsNot(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module example.com/app\n\ngo 1.99.0\n")
+	src := t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubLookup(t, func(_ context.Context, _ string, name string) (string, error) {
+		if name != "go1.99.0" {
+			t.Fatal(name)
+		}
+		return src, nil
+	})
+	ctx, err := prepareModuleToolchain(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toolchainFrom(ctx) != "go1.99.0" {
+		t.Fatal(toolchainFrom(ctx))
+	}
+
+	old := t.TempDir()
+	mustWrite(t, filepath.Join(old, "go.mod"), "module example.com/app\n\ngo 1.10.0\n")
+	called := false
+	stubLookup(t, func(context.Context, string, string) (string, error) {
+		called = true
+		return "", nil
+	})
+	ctx, err = prepareModuleToolchain(context.Background(), old)
+	if err != nil || called || toolchainFrom(ctx) != "" {
+		t.Fatalf("err %v called %v tool %q", err, called, toolchainFrom(ctx))
+	}
+}
+
+func TestToolchainDownloadFailureStaysUnknown(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module example.com/app\n\ngo 1.99.0\n")
+	stubLookup(t, func(context.Context, string, string) (string, error) {
+		return "", fmt.Errorf("proxy refused")
+	})
+	ctx, err := prepareModuleToolchain(context.Background(), root)
+	if err == nil || !strings.Contains(err.Error(), "proxy refused") || !strings.Contains(err.Error(), "не проверялась") {
+		t.Fatal(err)
+	}
+	if toolchainFrom(ctx) != "" {
+		t.Fatal(toolchainFrom(ctx))
+	}
 }
 
 func stubLookup(t *testing.T, fn func(context.Context, string, string) (string, error)) {

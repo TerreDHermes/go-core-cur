@@ -121,10 +121,12 @@ const (
 // Status live means a vulnerable function is reachable from this main.
 // dead means it is not. broken means this main did not compile.
 // shared means reachability was not split per main, so every entry of the module wears the module verdict.
+// Detail is the compiler line for a broken entry.
 type ModuleMain struct {
 	Path       string      `json:"path"`
 	ImportPath string      `json:"import_path,omitempty"`
 	Status     string      `json:"status"`
+	Detail     string      `json:"detail,omitempty"`
 	Chains     []MainChain `json:"chains,omitempty"`
 }
 
@@ -189,10 +191,12 @@ type GrepExcerpt struct {
 // PatchFileMatch is one file from the CVE patch.
 // Found is true when that file exists in this module's tree, false when it does not.
 // Every patch file is listed. All false means none of the patch files are in the project.
+// Relocated means the patch path is absent and Path is a different file that holds the same code.
 type PatchFileMatch struct {
-	Filename string `json:"filename"`
-	Found    bool   `json:"found"`
-	Path     string `json:"path,omitempty"`
+	Filename  string `json:"filename"`
+	Found     bool   `json:"found"`
+	Path      string `json:"path,omitempty"`
+	Relocated bool   `json:"relocated,omitempty"`
 }
 
 // CVEPatch is the body of GET /cve/patch/{cveID}.
@@ -351,7 +355,11 @@ func (r Report) Markdown() string {
 			mains = r.Reach.Mains
 		}
 		for _, main := range mains {
-			fmt.Fprintf(&b, "- `%s` (%s)\n", main.Path, main.Status)
+			fmt.Fprintf(&b, "- `%s` (%s)", main.Path, main.Status)
+			if main.Detail != "" {
+				fmt.Fprintf(&b, ": %s", main.Detail)
+			}
+			b.WriteByte('\n')
 			for _, chain := range main.Chains {
 				fmt.Fprintf(&b, "  %s\n", strings.Join(chain.Steps, " → "))
 			}
@@ -371,7 +379,11 @@ func (r Report) Markdown() string {
 	if r.Reach == nil && len(r.Mains) > 0 {
 		b.WriteString("Mains:\n\n")
 		for _, main := range r.Mains {
-			fmt.Fprintf(&b, "- `%s` (%s)\n", main.Path, main.Status)
+			fmt.Fprintf(&b, "- `%s` (%s)", main.Path, main.Status)
+			if main.Detail != "" {
+				fmt.Fprintf(&b, ": %s", main.Detail)
+			}
+			b.WriteByte('\n')
 		}
 		b.WriteByte('\n')
 	}
@@ -379,6 +391,10 @@ func (r Report) Markdown() string {
 		b.WriteString("Patch files:\n\n")
 		for _, file := range r.PatchFiles {
 			if file.Found {
+				if file.Relocated {
+					fmt.Fprintf(&b, "- `%s`: true (`%s`, тот же код по другому пути)\n", file.Filename, file.Path)
+					continue
+				}
 				fmt.Fprintf(&b, "- `%s`: true (`%s`)\n", file.Filename, file.Path)
 				continue
 			}

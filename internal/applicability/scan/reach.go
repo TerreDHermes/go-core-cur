@@ -48,7 +48,7 @@ func analyzeReach(ctx context.Context, repoPath string, files []task.PatchFile, 
 		fns = append(fns, reachItem(repoPath, rel, fn, stdlib, run.Goroot))
 	}
 	for _, match := range matches {
-		if !match.Found || !strings.HasSuffix(match.Filename, ".go") || strings.HasSuffix(match.Filename, "_test.go") {
+		if !match.Found || !matchIsGo(match) {
 			continue
 		}
 		diff := patchText(files, match.Filename)
@@ -142,6 +142,18 @@ func analyzeReach(ctx context.Context, repoPath string, files []task.PatchFile, 
 			}
 			continue
 		}
+		modCtx := ctx
+		if !stdlib {
+			prepared, err := prepareModuleToolchain(ctx, dir)
+			if err != nil {
+				for _, i := range idxs {
+					fns[i].Status = "failed"
+					fns[i].Output = err.Error()
+				}
+				continue
+			}
+			modCtx = prepared
+		}
 		if stdlib {
 			noteAt(ctx, "проверка импорта stdlib", detail, mi+1, len(order))
 			deps, err := listModuleDeps(ctx, dir, hasVendorDir(dir))
@@ -178,7 +190,7 @@ func analyzeReach(ctx context.Context, repoPath string, files []task.PatchFile, 
 				symbols = append(symbols, fns[i].Symbol)
 			}
 		}
-		res := runModuleDeadcode(withReachTargets(ctx, symbols), dir, hasVendorDir(dir))
+		res := runModuleDeadcode(withReachTargets(modCtx, symbols), dir, hasVendorDir(dir))
 		report.Mains = append(report.Mains, res.Mains...)
 		if note := skippedMainsNote(res.Skipped); note != "" {
 			skippedNotes = append(skippedNotes, note)
@@ -284,6 +296,11 @@ func unknownDetail(fns []task.ReachFunc) string {
 		}
 	}
 	for _, fn := range fns {
+		if fn.Status == "failed" && strings.Contains(fn.Output, "не собрался") {
+			return trimOneLine(fn.Output)
+		}
+	}
+	for _, fn := range fns {
 		if fn.Status == "failed" && strings.Contains(fn.Output, "ни один main не собрался") {
 			return trimOneLine(fn.Output)
 		}
@@ -332,6 +349,15 @@ func reachFacts(r *task.ReachReport) string {
 		return ""
 	}
 	return " " + r.Detail + "."
+}
+
+func matchIsGo(match task.PatchFileMatch) bool {
+	name := match.Filename
+	if match.Relocated && match.Path != "" {
+		name = match.Path
+	}
+	name = strings.ToLower(name)
+	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 }
 
 func patchText(files []task.PatchFile, name string) string {
@@ -804,9 +830,15 @@ func funcQuotedInFile(body, answer string) (namedFunc, bool) {
 // path itself was not matched. Non-Go files are ignored. A file counts when
 // it holds two distinctive lines, or the only distinctive line.
 func locateGoByAnchors(repoPath string, files []task.PatchFile) []task.PatchFileMatch {
+	return locateGoIn(repoPath, []string{repoPath}, nil, files)
+}
+
+// locateGoIn is locateGoByAnchors limited to roots and skipping directories
+// that were already searched. A template patch counts: the lines are looked up in .go files.
+func locateGoIn(repoPath string, roots, skip []string, files []task.PatchFile) []task.PatchFileMatch {
 	var matches []task.PatchFileMatch
 	for _, file := range files {
-		if !strings.HasSuffix(file.Filename, ".go") || strings.HasSuffix(file.Filename, "_test.go") {
+		if !patchFragmentName(file.Filename) {
 			continue
 		}
 		anchors := strongAnchors(file.Patch)
@@ -822,38 +854,49 @@ func locateGoByAnchors(repoPath string, files []task.PatchFile) []task.PatchFile
 			n    int
 		}
 		var hits []hit
-		_ = filepath.WalkDir(repoPath, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
+		seen := map[string]bool{}
+		for _, root := range roots {
+			if _, err := os.Stat(root); err != nil {
+				continue
 			}
-			if d.IsDir() {
-				if d.Name() == ".git" {
-					return fs.SkipDir
+			_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil
 				}
+				if d.IsDir() {
+					if d.Name() == ".git" || skipDir(p, skip) {
+						return fs.SkipDir
+					}
+					return nil
+				}
+				if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+					return nil
+				}
+				info, infoErr := d.Info()
+				if infoErr != nil || info.Size() > maxGrepFileBytes {
+					return nil
+				}
+				raw, readErr := os.ReadFile(p)
+				if readErr != nil || bytes.IndexByte(raw, 0) >= 0 {
+					return nil
+				}
+				n := len(anchorLineIndex(strings.Split(string(raw), "\n"), anchors))
+				if n < need {
+					return nil
+				}
+				rel, relErr := filepath.Rel(repoPath, p)
+				if relErr != nil || !within(repoPath, p) {
+					return nil
+				}
+				path := "./" + filepath.ToSlash(rel)
+				if seen[path] {
+					return nil
+				}
+				seen[path] = true
+				hits = append(hits, hit{path: path, n: n})
 				return nil
-			}
-			if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-				return nil
-			}
-			info, infoErr := d.Info()
-			if infoErr != nil || info.Size() > maxGrepFileBytes {
-				return nil
-			}
-			raw, readErr := os.ReadFile(p)
-			if readErr != nil || bytes.IndexByte(raw, 0) >= 0 {
-				return nil
-			}
-			n := len(anchorLineIndex(strings.Split(string(raw), "\n"), anchors))
-			if n < need {
-				return nil
-			}
-			rel, relErr := filepath.Rel(repoPath, p)
-			if relErr != nil {
-				return nil
-			}
-			hits = append(hits, hit{path: "./" + filepath.ToSlash(rel), n: n})
-			return nil
-		})
+			})
+		}
 		sort.Slice(hits, func(i, j int) bool {
 			if hits[i].n != hits[j].n {
 				return hits[i].n > hits[j].n
@@ -865,11 +908,62 @@ func locateGoByAnchors(repoPath string, files []task.PatchFile) []task.PatchFile
 				break
 			}
 			matches = append(matches, task.PatchFileMatch{
-				Filename: file.Filename,
-				Found:    true,
-				Path:     item.path,
+				Filename:  file.Filename,
+				Found:     true,
+				Path:      item.path,
+				Relocated: true,
 			})
 		}
 	}
 	return matches
+}
+
+func patchFragmentName(name string) bool {
+	base := strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(base, "_test.") {
+		return false
+	}
+	return strings.HasSuffix(base, ".go") || strings.HasSuffix(base, ".tmpl")
+}
+
+func skipDir(path string, skip []string) bool {
+	path = filepath.Clean(path)
+	for _, dir := range skip {
+		if dir == "" {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		if path == dir || strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeBestMoved fills matches that the path search missed with the best
+// fragment hit for the same patch filename.
+func mergeBestMoved(base, moved []task.PatchFileMatch) []task.PatchFileMatch {
+	best := map[string]task.PatchFileMatch{}
+	for _, match := range moved {
+		if _, ok := best[match.Filename]; ok {
+			continue
+		}
+		match.Relocated = true
+		best[match.Filename] = match
+	}
+	if len(base) == 0 {
+		for _, match := range best {
+			base = append(base, match)
+		}
+		return base
+	}
+	for i := range base {
+		if base[i].Found {
+			continue
+		}
+		if match, ok := best[base[i].Filename]; ok {
+			base[i] = match
+		}
+	}
+	return base
 }

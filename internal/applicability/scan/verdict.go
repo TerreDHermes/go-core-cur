@@ -31,12 +31,59 @@ func verdictNoPatch(in Input, goModPath string) string {
 	return fmt.Sprintf("Пакет %s действительно есть в %s. И рядом с ним лежит директория vendor. Но патч не найден.", in.PackageName, goModPath)
 }
 
-func verdictPatchFiles(in Input, goModPath string, found []string) string {
+func verdictPatchFiles(in Input, goModPath string, matches []task.PatchFileMatch) string {
 	verdict := fmt.Sprintf("Пакет %s действительно есть в %s. И рядом с ним лежит директория vendor.", in.PackageName, goModPath)
+	found := uniquePaths(foundPaths(matches))
 	if len(found) == 0 {
 		return verdict + " Ни один файл патча в vendor не найден."
 	}
+	if allRelocated(matches) {
+		return verdict + " Файлы патча по своим путям не найдены. Тот же код найден в: " + strings.Join(found, ", ") + "."
+	}
 	return verdict + " В vendor найдены файлы патча: " + strings.Join(found, ", ") + "."
+}
+
+func verdictRootPatchFiles(found []string) string {
+	verdict := "Пакет указан как root, поэтому go.mod не искался. Файлы патча искались от корня репозитория."
+	if len(found) == 0 {
+		return verdict + " Ни один файл патча в корне не найден."
+	}
+	return verdict + " В корне найдены файлы патча: " + strings.Join(found, ", ") + "."
+}
+
+func verdictMovedRoot(found []string) string {
+	return "Пакет указан как root, поэтому go.mod не искался. Файлы патча по своим путям не найдены. Тот же код найден в: " + strings.Join(uniquePaths(found), ", ") + "."
+}
+
+func verdictMovedTree(in Input, goModPath string, found []string) string {
+	return fmt.Sprintf("Пакет %s действительно есть в %s. Файлы патча по своим путям не найдены. Тот же код найден в: %s.", in.PackageName, goModPath, strings.Join(uniquePaths(found), ", "))
+}
+
+func allRelocated(matches []task.PatchFileMatch) bool {
+	found := false
+	for _, match := range matches {
+		if !match.Found {
+			continue
+		}
+		found = true
+		if !match.Relocated {
+			return false
+		}
+	}
+	return found
+}
+
+func uniquePaths(paths []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, path := range paths {
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	return out
 }
 
 func verdictRootNoPatch() string {
@@ -57,14 +104,6 @@ func grepFacts(g task.GrepReport) string {
 		text += " Список совпадений обрезан до фиксированного размера."
 	}
 	return text
-}
-
-func verdictRootPatchFiles(found []string) string {
-	verdict := "Пакет указан как root, поэтому go.mod не искался. Файлы патча искались от корня репозитория."
-	if len(found) == 0 {
-		return verdict + " Ни один файл патча в корне не найден."
-	}
-	return verdict + " В корне найдены файлы патча: " + strings.Join(found, ", ") + "."
 }
 
 func verdictExtraRoot(found []string) string {

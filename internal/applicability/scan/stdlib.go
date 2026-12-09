@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -43,12 +44,91 @@ func stdlibFrom(ctx context.Context) (stdlibRun, bool) {
 	return run, ok && run.ModuleDir != "" && run.Goroot != ""
 }
 
+type moduleToolKey struct{}
+
+func withModuleToolchain(ctx context.Context, name string) context.Context {
+	if name == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, moduleToolKey{}, name)
+}
+
 func toolchainFrom(ctx context.Context) string {
 	run, ok := ctx.Value(stdlibKey{}).(stdlibRun)
-	if !ok {
-		return ""
+	if ok && run.Toolchain != "" {
+		return run.Toolchain
 	}
-	return run.Toolchain
+	name, _ := ctx.Value(moduleToolKey{}).(string)
+	return name
+}
+
+// prepareModuleToolchain selects the Go release named by this module when it
+// is newer than the compiler already running. The download happens here, before
+// a reachability slot is taken. A module that cannot get that newer compiler
+// is left unknown instead of being built by the older one.
+func prepareModuleToolchain(ctx context.Context, moduleDir string) (context.Context, error) {
+	body, err := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
+	if err != nil {
+		return ctx, nil
+	}
+	release := goReleaseOf(string(body))
+	release, err = resolveRelease(ctx, release)
+	if err != nil {
+		return ctx, err
+	}
+	if !release.Pinned {
+		if release.Err != nil {
+			return ctx, fmt.Errorf("тулчейн из go.mod не выбран: %s", release.Err.Error())
+		}
+		return ctx, nil
+	}
+	if !goNewer(release.Toolchain, runtime.Version()) {
+		return ctx, nil
+	}
+	if _, err := lookupToolchain(ctx, moduleDir, release.Toolchain); err != nil {
+		if ctx.Err() != nil {
+			return ctx, ctx.Err()
+		}
+		return ctx, fmt.Errorf("тулчейн %s не скачался: %s. Досягаемость не проверялась", release.Toolchain, err.Error())
+	}
+	return withModuleToolchain(ctx, release.Toolchain), nil
+}
+
+func goNewer(module, local string) bool {
+	mod, ok1 := versionTuple(module)
+	cur, ok2 := versionTuple(local)
+	if !ok1 {
+		return false
+	}
+	if !ok2 {
+		return true
+	}
+	for i := 0; i < 3; i++ {
+		if mod[i] != cur[i] {
+			return mod[i] > cur[i]
+		}
+	}
+	return false
+}
+
+func versionTuple(v string) ([3]int, bool) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "go")
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < 3 && i < len(parts); i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 // goRelease is the toolchain named by one go.mod.

@@ -929,6 +929,68 @@ func (aliasPatch) Fetch(context.Context, string) (task.CVEPatch, error) {
 	}, nil
 }
 
+func TestMovedVendorCodeIsFoundByTheFragment(t *testing.T) {
+	restore := stubModuleDeadcode(t, func(context.Context, string, bool) moduleDeadcode {
+		return moduleDeadcode{Status: "ok", Dead: map[string]struct{}{}}
+	})
+	defer restore()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module example.com/app\n\nrequire go.opentelemetry.io/otel/sdk v1.43.0\n")
+	mustWrite(t, filepath.Join(root, "vendor", "go.opentelemetry.io", "otel", "sdk", "trace", "span.go"), "package trace\n\nfunc truncate(limit int, s string) string {\n\tfor i, c := range s {\n\t\tif c != utf8.RuneError {\n\t\t\tcount++\n\t\t\tif count > limit {\n\t\t\t\treturn s[:i]\n\t\t\t}\n\t\t}\n\t}\n\treturn s\n}\n")
+	mustWrite(t, filepath.Join(root, "vendor", "go.opentelemetry.io", "otel", "sdk", "other.go"), "package sdk\n\nfunc truncate() {}\n")
+	diff := "@@ func truncate\n" +
+		"-for i, c := range s {\n" +
+		"-if c != utf8.RuneError {\n" +
+		"-if count > limit {\n" +
+		"-return s[:i]\n"
+	got := scanOne(t, root, "go.opentelemetry.io/otel/sdk", []task.PatchFile{{
+		Filename: "sdk/internal/attrnorm/truncate.go",
+		Patch:    diff,
+	}})
+	if !got.ReportMD.PatchFiles[0].Found || !got.ReportMD.PatchFiles[0].Relocated || !strings.HasSuffix(got.ReportMD.PatchFiles[0].Path, "trace/span.go") {
+		t.Fatalf("%+v", got.ReportMD.PatchFiles)
+	}
+	if !strings.Contains(got.ReportMD.PreVerdict, "Тот же код найден") || !strings.Contains(got.ReportMD.PreVerdict, "trace/span.go") {
+		t.Fatal(got.ReportMD.PreVerdict)
+	}
+}
+
+func TestFragmentOutsideVendorIsFoundInTheTree(t *testing.T) {
+	restore := stubModuleDeadcode(t, func(context.Context, string, bool) moduleDeadcode {
+		return moduleDeadcode{Status: "no-main", Output: "deadcode: no main packages"}
+	})
+	defer restore()
+
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "go.mod"), "module example.com/app\n\nrequire go.opentelemetry.io/otel/sdk v1.43.0\n")
+	mustWrite(t, filepath.Join(root, "vendor", "go.opentelemetry.io", "otel", "sdk", "empty.go"), "package sdk\n")
+	mustWrite(t, filepath.Join(root, "pkg", "span.go"), "package pkg\n\nfunc truncate(limit int, s string) string {\n\tfor i, c := range s {\n\t\tif c != utf8.RuneError {\n\t\t\tcount++\n\t\t\tif count > limit {\n\t\t\t\treturn s[:i]\n\t\t\t}\n\t\t}\n\t}\n\treturn s\n}\n")
+	diff := "@@ func truncate\n-for i, c := range s {\n-if c != utf8.RuneError {\n-if count > limit {\n"
+	got := scanOne(t, root, "go.opentelemetry.io/otel/sdk", []task.PatchFile{{
+		Filename: "sdk/internal/attrnorm/truncate.go.tmpl",
+		Patch:    diff,
+	}})
+	if !got.ReportMD.PatchFiles[0].Found || !strings.HasSuffix(got.ReportMD.PatchFiles[0].Path, "pkg/span.go") {
+		t.Fatalf("%+v", got.ReportMD.PatchFiles)
+	}
+	if !strings.Contains(got.ReportMD.PreVerdict, "pkg/span.go") {
+		t.Fatal(got.ReportMD.PreVerdict)
+	}
+}
+
+func TestFunctionNameAloneDoesNotMoveTheFile(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "vendor", "example.com", "pkg", "span.go"), "package pkg\n\nfunc truncate() {}\n")
+	got := locateGoIn(root, []string{filepath.Join(root, "vendor")}, nil, []task.PatchFile{{
+		Filename: "truncate.go",
+		Patch:    "@@\n func truncate() {}\n",
+	}})
+	if len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func mustWrite(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

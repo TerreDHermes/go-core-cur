@@ -1071,6 +1071,7 @@
           "path": { "type": "string", "example": "cmd/api/main.go" },
           "import_path": { "type": "string", "example": "example.com/app/cmd/api" },
           "status": { "type": "string", "enum": ["live", "dead", "broken", "shared"] },
+          "detail": { "type": "string", "description": "Строка компилятора, если этот вход не собрался." },
           "chains": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/MainChain" }
