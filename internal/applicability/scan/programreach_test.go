@@ -22,6 +22,14 @@ func TestThreeMainsOneLive(t *testing.T) {
 	if _, dead := res.Dead["example.com/app/pkg.Unused"]; !dead {
 		t.Fatalf("Unused is not dead: %v", keysOf(res.Dead))
 	}
+	for _, pkg := range []string{"example.com/app/pkg", "example.com/app/cmd/api", "example.com/app/cmd/worker"} {
+		if _, ok := res.Loaded[pkg]; !ok {
+			t.Fatalf("missing %s in %v", pkg, keysOf(res.Loaded))
+		}
+	}
+	if _, ok := res.Loaded["example.com/app/cmd/broken"]; ok {
+		t.Fatalf("broken main stayed in the program: %v", keysOf(res.Loaded))
+	}
 	byPath := mainsByPath(res.Mains)
 	for _, path := range []string{"cmd/api/main.go", "cmd/worker/main.go"} {
 		main := byPath[path]

@@ -120,15 +120,27 @@ func analyzeProgram(ctx context.Context, moduleDir string, env, patterns, target
 	if err := ctx.Err(); err != nil {
 		return moduleDeadcode{Status: "failed", Output: err.Error()}
 	}
-	loaded, err := dependencySet(ctx, moduleDir, env, patterns)
-	if err := ctx.Err(); err != nil {
-		return moduleDeadcode{Status: "failed", Output: err.Error()}
-	}
-	if err != nil || len(loaded) == 0 {
+	// The import set is already in the loaded program. A second go list -deps
+	// here would build that same graph again while the SSA program is alive.
+	loaded := loadedFromProgram(initial)
+	if len(loaded) == 0 {
 		return moduleDeadcode{Status: "failed", Output: "не удалось получить список пакетов программы"}
 	}
 	listed := mainsFromProgram(chainParent(ctx), prog, moduleDir, initial, entries, targets, dead)
 	return moduleDeadcode{Status: "ok", Dead: dead, Output: fmt.Sprintf("program: %d пакетов", len(initial)), Loaded: loaded, Mains: listed}
+}
+
+// loadedFromProgram is the import path of every package packages.Load kept
+// for these mains, including the mains themselves.
+func loadedFromProgram(initial []*packages.Package) map[string]struct{} {
+	loaded := make(map[string]struct{})
+	packages.Visit(initial, nil, func(p *packages.Package) {
+		if p == nil || p.PkgPath == "" {
+			return
+		}
+		loaded[p.PkgPath] = struct{}{}
+	})
+	return loaded
 }
 
 type mainEntry struct {

@@ -11,6 +11,7 @@ import (
 
 	"cve-patch-viewer/internal/applicability/app"
 	"cve-patch-viewer/internal/applicability/config"
+	"cve-patch-viewer/internal/applicability/scan"
 )
 
 func main() {
@@ -20,6 +21,9 @@ func main() {
 	if err := godotenv.Load(); err != nil {
 		log.Info("no .env file, using environment")
 	}
+
+	scan.ApplyProcessMemoryLimit()
+	log.Info("process memory limit", "gib", scan.ProcessMemoryGiB)
 
 	cfg, err := config.Load()
 	if err != nil {

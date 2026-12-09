@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -90,6 +91,12 @@ func TestMemLimitUsesThreeQuarters(t *testing.T) {
 	}
 	if deadcodeLimit != 4*time.Minute || deadcodeSlots != 2 {
 		t.Fatal(deadcodeLimit, deadcodeSlots)
+	}
+	prev := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(prev) })
+	ApplyProcessMemoryLimit()
+	if got := debug.SetMemoryLimit(-1); got != int64(ProcessMemoryGiB)<<30 {
+		t.Fatalf("process limit %d", got)
 	}
 	if !strings.Contains(strings.Join(deadcodeArgs(), " "), "-filter=") || !strings.Contains(strings.Join(deadcodeArgs(), " "), "-json") {
 		t.Fatal(deadcodeArgs())

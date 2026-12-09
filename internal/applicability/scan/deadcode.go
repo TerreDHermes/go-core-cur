@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -247,7 +248,21 @@ func acquireDeadcode(ctx context.Context) error {
 }
 
 func releaseDeadcode() {
+	// The program is already unreachable. Give its pages back before the next
+	// waiter starts, so the leftover heap does not sit under the next load.
+	debug.FreeOSMemory()
 	<-deadcodeGate
+}
+
+// ProcessMemoryGiB is the soft memory limit of this process, shared by both
+// reachability slots. Near it the runtime collects more often and returns
+// memory sooner. An analysis is not cancelled for approaching it.
+const ProcessMemoryGiB = 27
+
+// ApplyProcessMemoryLimit sets that soft limit. The child go commands keep
+// their own GOMEMLIMIT from the cgroup; this limit is the server itself.
+func ApplyProcessMemoryLimit() {
+	debug.SetMemoryLimit(ProcessMemoryGiB << 30)
 }
 
 func deadcodeArgs() []string {
@@ -672,9 +687,10 @@ func withMemLimit(env []string) []string {
 	return append(env, "GOMEMLIMIT="+limit)
 }
 
-// cgroupMemoryLimit is one slot's share of the cgroup cap, in bytes.
-// Three quarters of the cap are reserved for deadcode and then split across
-// deadcodeSlots, so two processes cannot each believe they own most of the RAM.
+// cgroupMemoryLimit is one child go command's share of the cgroup cap, in bytes.
+// Three quarters of the cap are reserved for those commands and then split
+// across deadcodeSlots. The server process that builds the program uses
+// ProcessMemoryGiB instead, shared by both slots.
 func cgroupMemoryLimit() (string, bool) {
 	var paths []string
 	if rel := selfCgroupRel(); rel != "" {
